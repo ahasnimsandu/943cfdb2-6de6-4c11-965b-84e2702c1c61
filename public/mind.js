@@ -29,6 +29,47 @@
       "something anything thing things way difference").split(" ")
   );
 
+  /* Words beginners use that the notes might not. Mapping them onto the
+     index's own vocabulary fixes a lot of honest misses for free. */
+  const SYNONYMS = {
+    array: "list",
+    arrays: "list",
+    func: "function def",
+    fn: "function def",
+    method: "function",
+    methods: "function",
+    iterate: "loop for",
+    iterating: "loop for",
+    looped: "loop",
+    crash: "error",
+    crashes: "error",
+    crashing: "error",
+    bug: "error",
+    bugs: "error",
+    broken: "error",
+    broke: "error",
+    fail: "error",
+    fails: "error",
+    failing: "error",
+    null: "none",
+    nil: "none",
+    dict: "dictionary",
+    dicts: "dictionary",
+    integer: "int",
+    decimal: "float",
+    decimals: "float",
+    object: "class",
+    objects: "class",
+    oop: "class",
+    display: "print",
+    show: "print",
+    output: "print",
+    parse: "convert",
+    parsing: "convert",
+    folder: "files path",
+    directory: "files path",
+  };
+
   function stem(w) {
     if (w.length <= 3) return w;
     if (w.endsWith("ies") && w.length > 4) return w.slice(0, -3) + "y";
@@ -170,12 +211,22 @@
     const qTokens = tokenize(query);
     if (!qTokens.length) return [];
     const aliasKey = norm(query);
-    const seen = new Set();
+
+    // synonyms are added once each, so no term is ever double-counted
+    const terms = [];
+    for (const t of qTokens) if (!terms.includes(t)) terms.push(t);
+    for (const t of qTokens) {
+      const extra = SYNONYMS[t];
+      if (extra) for (const e of extra.split(" ")) if (!terms.includes(e)) terms.push(e);
+    }
+
+    // learned two-word phrases, e.g. "make a function"
+    const qBigrams = [];
+    for (let i = 0; i < qTokens.length - 1; i++) qBigrams.push(qTokens[i] + " " + qTokens[i + 1]);
 
     const scored = docs.map((d) => {
       let score = 0;
-      for (const t of qTokens) {
-        if (seen.has(t)) continue;
+      for (const t of terms) {
         const tf = d.tf.get(t);
         if (tf) {
           const idf = Math.log(1 + (docs.length - (df.get(t) || 0) + 0.5) / ((df.get(t) || 0) + 0.5));
@@ -183,6 +234,11 @@
         }
         const learned = model.terms[d.entry.id] && model.terms[d.entry.id][t];
         if (learned) score += 1.9 * learned;
+      }
+
+      for (const bg of qBigrams) {
+        const learned = model.terms[d.entry.id] && model.terms[d.entry.id][bg];
+        if (learned) score += 3.2 * learned;
       }
 
       if (norm(d.entry.title) === aliasKey) score += 7;
@@ -242,10 +298,14 @@
 
     lastEntry = results[0].entry;
     lastQuestion = q;
+    // a close runner-up usually means the question was two things at once
+    const second = results[1];
+    const also = second && second.score > results[0].score * 0.6 ? second.entry : null;
     return {
       kind: "answer",
       entry: results[0].entry,
       score: results[0].score,
+      also,
       near: results.slice(1, 4).map((r) => r.entry),
     };
   }
@@ -255,7 +315,12 @@
   function learn(entry, question) {
     model.up[entry.id] = (model.up[entry.id] || 0) + 1;
     const bag = (model.terms[entry.id] = model.terms[entry.id] || {});
-    for (const t of tokenize(question)) bag[t] = Math.min((bag[t] || 0) + 1, 5);
+    const toks = tokenize(question);
+    for (const t of toks) bag[t] = Math.min((bag[t] || 0) + 1, 5);
+    for (let i = 0; i < toks.length - 1; i++) {
+      const bg = toks[i] + " " + toks[i + 1];
+      bag[bg] = Math.min((bag[bg] || 0) + 1, 5);
+    }
     const key = norm(question);
     if (key && key.split(" ").length <= 8) model.aliases[key] = entry.id;
     persist();
@@ -335,6 +400,7 @@
       '<header class="mind__top">' +
       '<span class="mind__avatar" aria-hidden="true">py</span>' +
       '<div class="mind__id"><b id="mind-title">Pyi</b><small>python tutor · on this device</small></div>' +
+      '<button class="chip-btn mind__quiz" id="mind-quiz" type="button">Quiz me</button>' +
       '<button class="icon-btn icon-btn--close" id="mind-close" type="button" aria-label="Close tutor">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>' +
       "</button></header>" +
@@ -455,6 +521,16 @@
     if (entry.code) card.append(codeBlock(entry.code, entry.out));
     if (entry.gotcha && !(payload.kind === "follow" && payload.mode === "more")) {
       card.append(el("p", "msg__gotcha", "Watch out: " + entry.gotcha));
+    }
+
+    if (payload.also && payload.also.id !== entry.id) {
+      const also = el("p", "msg__also");
+      also.append(document.createTextNode("Also relevant: "));
+      const link = el("button", "msg__link", payload.also.title);
+      link.type = "button";
+      link.onclick = () => ask(payload.also.title);
+      also.append(link);
+      card.append(also);
     }
 
     if (entry.related && entry.related.length && !(payload.kind === "follow" && payload.mode === "simpler")) {
@@ -619,13 +695,97 @@
     const rail = document.getElementById("ask-hero");
     if (rail) rail.addEventListener("click", open);
 
+    const quizBtn = document.getElementById("mind-quiz");
+    if (quizBtn)
+      quizBtn.addEventListener("click", () => {
+        if (!quiz) startQuiz();
+      });
+
     setTimeout(() => fab.classList.add("fab--in"), 1400);
+  }
+
+  /* ------------------------------------------------------------------ quiz */
+
+  let quiz = null;
+
+  function quizPool() {
+    return KB.filter((e) => e.out && e.code && e.out.length > 1 && e.out.length < 46 && !/(different|each run| or )/i.test(e.out));
+  }
+
+  function startQuiz() {
+    const pool = quizPool();
+    quiz = { round: 0, score: 0, total: 5, pool };
+    addBot({ kind: "text", text: "Five questions, straight from the notes. Tap the output you expect." });
+    nextQuiz();
+  }
+
+  function nextQuiz() {
+    if (!quiz) return;
+    if (quiz.round >= quiz.total) {
+      const pct = Math.round((quiz.score / quiz.total) * 100);
+      addBot({
+        kind: "text",
+        text: `Quiz done — ${quiz.score}/${quiz.total} (${pct}%). ${pct === 100 ? "Flawless." : "Worth rereading the ones that bit you."}`,
+      });
+      quiz = null;
+      renderChips(QUICK);
+      return;
+    }
+
+    quiz.round++;
+    const entry = quiz.pool[Math.floor(Math.random() * quiz.pool.length)];
+    const options = [entry.out];
+    let guard = 0;
+    while (options.length < 4 && guard++ < 60) {
+      const other = quiz.pool[Math.floor(Math.random() * quiz.pool.length)];
+      if (other.id !== entry.id && !options.includes(other.out)) options.push(other.out);
+    }
+    options.sort(() => Math.random() - 0.5);
+
+    const card = el("div", "msg msg--bot msg--quiz");
+    card.append(el("p", "msg__kicker", `question ${quiz.round} of ${quiz.total} · what does this print?`));
+    const pre = document.createElement("pre");
+    pre.className = "msg__quiz-code";
+    pre.append(el("code", null, entry.code));
+    card.append(pre);
+
+    const wrap = el("div", "quiz__opts");
+    const opts = [];
+    let locked = false;
+    options.forEach((option) => {
+      const button = el("button", "quiz__opt", option);
+      button.type = "button";
+      button.onclick = () => {
+        if (locked) return;
+        locked = true;
+        const right = option === entry.out;
+        if (right) quiz.score++;
+        opts.forEach((b) => {
+          b.disabled = true;
+          if (b.textContent === entry.out) b.classList.add("is-right");
+        });
+        if (!right) button.classList.add("is-wrong");
+        const next = el("button", "quiz__next", quiz.round >= quiz.total ? "See score" : "Next question");
+        next.type = "button";
+        next.onclick = () => {
+          next.remove();
+          nextQuiz();
+        };
+        card.append(el("p", "msg__hint", right ? "Correct." : `Not quite — it prints ${entry.out}.`), next);
+        scrollLog();
+      };
+      opts.push(button);
+      wrap.append(button);
+    });
+    card.append(wrap);
+    finish(card);
   }
 
   window.idankalMind = {
     open,
     close,
     ask,
+    quiz: startQuiz,
     rank,
     respond,
     model,

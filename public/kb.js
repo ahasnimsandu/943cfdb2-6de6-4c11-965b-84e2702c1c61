@@ -313,7 +313,7 @@ window.PY_KB = [
   {
     id: "append-pop",
     title: "Adding and removing items",
-    tags: "append add push insert remove pop delete item list change",
+    tags: "append add push insert remove pop delete item list change empty blank wipe",
     answer:
       ".append(x) adds to the end, .insert(i, x) puts it at a position, .pop() removes and returns the last item, .remove(x) deletes the first matching value.",
     code: 'stack = [1, 2]\nstack.append(3)\nstack.insert(0, 0)\nlast = stack.pop()\nprint(stack, last)',
@@ -335,7 +335,7 @@ window.PY_KB = [
   {
     id: "sort-sorted",
     title: "sort() versus sorted()",
-    tags: "sort sorted order ordering alphabetically ascending descending key reverse",
+    tags: "sort sorted order ordering alphabetically ascending descending key reverse list array",
     answer:
       ".sort() changes the list and returns None. sorted() returns a new sorted list and leaves the original alone — use it when you want to keep both.",
     code: 'words = ["pear", "apple", "fig"]\nprint(sorted(words))\nprint(words)\nprint(sorted(words, reverse=True))',
@@ -819,5 +819,222 @@ window.PY_KB = [
     out: "Return the area of a rectangle.",
     gotcha: "A # comment is invisible to help(); a docstring is not.",
     related: ["comments", "functions"],
+  },
+  {
+    id: "in-operator",
+    title: "The in operator",
+    tags: "in membership contains check inside list string dictionary key",
+    answer:
+      "`x in things` is True when x is inside — a list item, a substring, or a dictionary key. It is the cleanest guard before a lookup.",
+    code: 'pets = ["cat", "dog"]\nprint("cat" in pets)\nprint("at" in "cat")\nprint("xp" in {"xp": 1})',
+    out: "True\nTrue\nTrue",
+    gotcha: "For a dictionary, `in` checks keys, not values. Use `in d.values()` for values.",
+    related: ["dicts", "lists"],
+  },
+  {
+    id: "for-else",
+    title: "for … else",
+    tags: "for else loop finished break search not found",
+    answer:
+      "The else block after a loop runs only when the loop finished without hitting break. It is built for search loops.",
+    code: 'for n in [1, 3, 5]:\n    if n == 4:\n        print("found")\n        break\nelse:\n    print("not found")',
+    out: "not found",
+    gotcha: "The else belongs to the for, not to an if. Indentation tells you which.",
+    related: ["for", "break-continue"],
+  },
+  {
+    id: "unpacking",
+    title: "Unpacking",
+    tags: "unpack destructure multiple assignment swap star tuple list variables",
+    answer:
+      "Assign several names at once from a sequence, and use a star to collect the rest. Swapping two values needs no temporary variable.",
+    code: 'a, b = 1, 2\na, b = b, a\nprint(a, b)\n\nfirst, *rest = [1, 2, 3, 4]\nprint(first, rest)',
+    out: "2 1\n1 [2, 3, 4]",
+    gotcha: "The number of names must match the values unless one name has a star.",
+    related: ["tuples", "lists"],
+  },
+  {
+    id: "args-kwargs",
+    title: "*args and **kwargs",
+    tags: "args kwargs arbitrary arguments star double star function parameters flexible",
+    answer:
+      "*args collects extra positional arguments into a tuple; **kwargs collects extra named ones into a dictionary.",
+    code: 'def show(*args, **kwargs):\n    print(args, kwargs)\n\nshow(1, 2, name="Pyi")',
+    out: "(1, 2) {'name': 'Pyi'}",
+    gotcha: "The names are a convention — it is the stars that matter, not the words args and kwargs.",
+    related: ["parameters", "functions"],
+  },
+  {
+    id: "fstring-debug",
+    title: "Debug printing with f-strings",
+    tags: "f-string debug equals print variable name value quick logging",
+    answer:
+      "Put an equals sign inside the braces and Python prints the expression and its value: f\"{total=}\" gives total=42.",
+    code: 'total = 42\nprint(f"{total=}")\nprint(f"{total * 2 = }")',
+    out: "total=42\ntotal * 2 = 84",
+    gotcha: "It is a debug aid — leave it out of text a user will read.",
+    related: ["f-strings", "debugging"],
+  },
+  {
+    id: "dict-comprehension",
+    title: "Dictionary comprehensions",
+    tags: "dict comprehension build dictionary inline loop transform",
+    answer:
+      "Same idea as a list comprehension, with key: value before the for: {k: v for k, v in pairs}.",
+    code: 'words = ["hi", "there"]\nprint({w: len(w) for w in words})',
+    out: "{'hi': 2, 'there': 5}",
+    gotcha: "Duplicate keys silently overwrite — the last one wins.",
+    related: ["dicts", "list-comprehension"],
+  },
+  {
+    id: "sorted-key",
+    title: "Sorting by a key",
+    tags: "sorted key lambda sort by field length reverse tuple list of dicts",
+    answer:
+      "Pass key= a function that returns what to sort on. With a list of dicts, key=lambda d: d[\"xp\"] sorts by that field.",
+    code: 'people = [{"n": "a", "xp": 30}, {"n": "b", "xp": 10}]\nprint([p["n"] for p in sorted(people, key=lambda p: p["xp"])])',
+    out: "['b', 'a']",
+    gotcha: "Use points[1] or a lambda — not points[1](), which calls the value.",
+    related: ["sort-sorted", "lambda"],
+  },
+  {
+    id: "main-guard",
+    title: "if __name__ == \"__main__\"",
+    tags: "main guard name import module script run entry point",
+    answer:
+      "Code under that guard runs when you execute the file, but not when another file imports it. It is how a module stays importable.",
+    code: 'def main():\n    print("running")\n\nif __name__ == "__main__":\n    main()',
+    out: "running",
+    gotcha: "Without the guard, importing your file also runs its whole script — including any input() calls.",
+    related: ["import-module", "functions"],
+  },
+  {
+    id: "assert",
+    title: "assert",
+    tags: "assert check assumption test condition fail debug",
+    answer:
+      "assert condition fails loudly when the condition is false. It documents an assumption your code depends on.",
+    code: 'age = 12\nassert age >= 0, "age cannot be negative"\nprint("ok")',
+    out: "ok",
+    gotcha: "Assertions are removed when Python runs with -O, so never use them to validate user input.",
+    related: ["try-except", "debugging"],
+  },
+  {
+    id: "type-hints",
+    title: "Type hints",
+    tags: "type hint annotation typing int str list dict signature readable",
+    answer:
+      "Hints document what a function expects and returns. Python does not enforce them at runtime, but editors and readers benefit.",
+    code: 'def greet(name: str) -> str:\n    return f"hi {name}"\n\nprint(greet("Pyi"))',
+    out: "hi Pyi",
+    gotcha: "greet(5) still runs — hints are documentation, not a gate.",
+    related: ["functions", "docstrings"],
+  },
+  {
+    id: "breakpoint",
+    title: "breakpoint()",
+    tags: "breakpoint pdb debugger pause inspect step through",
+    answer:
+      "Calling breakpoint() drops you into the debugger at that line, where you can inspect variables instead of guessing with prints.",
+    code: 'total = 5\nbreakpoint()   # p, n, c — print, next, continue\nprint(total)',
+    gotcha: "Remember to remove it — a script left with breakpoint() hangs waiting for input.",
+    related: ["debugging", "assert"],
+  },
+  {
+    id: "even-odd",
+    title: "Even or odd",
+    tags: "even odd modulo remainder divisible check number parity",
+    answer:
+      "n % 2 == 0 is even. The remainder after dividing by two is zero exactly when the number is even.",
+    code: 'for n in [1, 2, 3]:\n    print(n, "even" if n % 2 == 0 else "odd")',
+    out: "1 odd\n2 even\n3 odd",
+    gotcha: "Negative odd numbers give -1 as a remainder in Python, not 1 — still truthy, so the test holds.",
+    related: ["division", "if"],
+  },
+  {
+    id: "extend-vs-append",
+    title: "append versus extend",
+    tags: "append extend add list plus equals nested list difference",
+    answer:
+      "append adds one item — a whole list counts as one item. extend adds each item of another list.",
+    code: 'a = [1]\na.append([2, 3])\nprint(a)\n\nb = [1]\nb.extend([2, 3])\nprint(b)',
+    out: "[1, [2, 3]]\n[1, 2, 3]",
+    gotcha: "nums += [4] behaves like extend, not append — a classic surprise.",
+    related: ["append-pop", "lists"],
+  },
+  {
+    id: "while-input",
+    title: "Asking until the answer works",
+    tags: "while input validation retry loop keep asking until valid",
+    answer:
+      "Wrap the prompt in while True and break only when the value is valid. Failures repeat instead of crashing.",
+    code: 'while True:\n    raw = input("number: ")\n    try:\n        n = int(raw)\n        break\n    except ValueError:\n        print("digits only")',
+    gotcha: "Always have a path out — break, or a counter — or the loop never ends.",
+    related: ["while", "try-except", "input"],
+  },
+  {
+    id: "slice-assign",
+    title: "Assigning to a slice",
+    tags: "slice assign replace range of list delete insert multiple",
+    answer:
+      "A slice on the left of = replaces that range with the items you give it. It can grow or shrink the list.",
+    code: 'nums = [1, 2, 3, 4]\nnums[1:3] = [9]\nprint(nums)\n\ndel nums[0]\nprint(nums)',
+    out: "[1, 9, 4]\n[9, 4]",
+    gotcha: "nums[0] = [1, 2] nests a list; nums[0:1] = [1, 2] inserts two items.",
+    related: ["slicing", "lists"],
+  },
+  {
+    id: "try-else",
+    title: "try … else",
+    tags: "try else success no error run only if worked",
+    answer:
+      "The else block runs only when try finished without raising. It keeps the success path out of the try, so you never catch your own mistakes.",
+    code: 'try:\n    n = int("7")\nexcept ValueError:\n    print("bad")\nelse:\n    print("worked", n)',
+    out: "worked 7",
+    gotcha: "Code in else will not be caught by that except — by design.",
+    related: ["try-except", "valueerror"],
+  },
+  {
+    id: "print-sep",
+    title: "print separators and endings",
+    tags: "print sep end newline join output format same line",
+    answer:
+      "print(a, b, sep=\", \") changes what goes between values, and end=\"\" stops the newline so the next print continues the same line.",
+    code: 'print("a", "b", sep=" - ")\nprint("one", end=" ")\nprint("two")',
+    out: "a - b\none two",
+    gotcha: "end=\"\" without a later print leaves your prompt and the shell output on the same line.",
+    related: ["print", "join-split"],
+  },
+  {
+    id: "chained-compare",
+    title: "Chained comparisons",
+    tags: "chained comparison range between greater less than multiple conditions",
+    answer:
+      "Python lets you write 0 <= n < 10 and it means exactly what it looks like — both comparisons must hold.",
+    code: 'n = 7\nprint(0 <= n < 10)\nprint(10 < n < 20)',
+    out: "True\nFalse",
+    gotcha: "This is not the same as (a and b) < c in other languages — Python chains them properly.",
+    related: ["comparison", "if"],
+  },
+  {
+    id: "own-module",
+    title: "Splitting code into files",
+    tags: "module import own file split project package folder organize",
+    answer:
+      "Any .py file next to your script can be imported by name, without the extension. Put functions there and import what you need.",
+    code: '# helpers.py\ndef double(n):\n    return n * 2\n\n# main.py\nfrom helpers import double\nprint(double(4))',
+    out: "8",
+    gotcha: "A file named the same as a standard module (json.py, math.py) will shadow it and break imports.",
+    related: ["import-module", "main-guard"],
+  },
+  {
+    id: "requirements",
+    title: "requirements.txt",
+    tags: "requirements dependencies pip freeze install project share",
+    answer:
+      "List one package per line so anyone can rebuild your environment with pip install -r requirements.txt. pip freeze > requirements.txt writes it for you.",
+    code: '# requirements.txt\nrequests==2.32.0\nrich>=13\n\n# then\npip install -r requirements.txt',
+    gotcha: "Pin exact versions for apps, ranges for libraries — future-you will thank present-you.",
+    related: ["pip", "venv"],
   },
 ];

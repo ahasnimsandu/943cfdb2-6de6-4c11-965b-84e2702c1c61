@@ -229,7 +229,7 @@ function renderPath() {
 
   const soon = document.createElement("div");
   soon.className = "soon";
-  soon.innerHTML = `<strong>Next up:</strong> ${COMING_SOON.slice(0, 3).join(" · ")} — being written now.`;
+  soon.innerHTML = `<strong>Next up:</strong> ${COMING_SOON.slice(0, 3).join(" · ")} — on the list.`;
   list.append(soon);
 }
 
