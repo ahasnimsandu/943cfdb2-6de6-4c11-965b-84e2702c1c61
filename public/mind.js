@@ -1,0 +1,640 @@
+/* ==========================================================================
+   idankal · Pyi, the Python tutor
+   A small retrieval model that runs entirely in the browser.
+
+   - scores the hand-written answers with BM25 over a learned term index
+   - every question is logged locally; thumbs up/down adjust entry weights,
+     add the words of a good question to that answer's vocabulary, and pin
+     an exact phrasing as an alias
+   - the whole model lives in IndexedDB, so it is personal, offline and free
+   ========================================================================== */
+
+(() => {
+  const KB = window.PY_KB || [];
+  const EMAIL = "ahaspremakumara@icloud.com";
+  const DB_NAME = "idankal-mind";
+  const UNKNOWN_AT = 2.4; // below this score Pyi admits it does not know
+
+  /* ------------------------------------------------------- text processing */
+
+  const STOP = new Set(
+    ("a an the is are was were be been being am do does did doing done have has had having " +
+      "i you he she it we they me my your our their his her its this that these those there " +
+      "of to in on at for with about as by from into over under between out up down again " +
+      "and or not but if then than so such very too just also only both each few more most " +
+      "other some any all can could should would will shall may might must " +
+      "how what why when where which who whom whose " +
+      "please tell explain mean means meaning work works working use using used " +
+      "get gets got want need know like help question python py code program " +
+      "something anything thing things way difference").split(" ")
+  );
+
+  function stem(w) {
+    if (w.length <= 3) return w;
+    if (w.endsWith("ies") && w.length > 4) return w.slice(0, -3) + "y";
+    if (w.endsWith("ing") && w.length > 5) return w.slice(0, -3);
+    if (w.endsWith("ed") && w.length > 4) return w.slice(0, -2);
+    if (w.endsWith("ss")) return w;
+    if (w.endsWith("s")) return w.slice(0, -1);
+    return w;
+  }
+
+  function tokenize(text) {
+    return String(text || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_%*/+\-=. ]/g, " ")
+      .split(/\s+/)
+      .map((w) => w.replace(/^[.]+|[.]+$/g, ""))
+      .filter((w) => w && !STOP.has(w))
+      // operators are real questions: keep ==, //, **, %, * and =
+      .filter((w) => w.length > 1 || /^[%*/=]$/.test(w))
+      .map(stem);
+  }
+
+  /* ------------------------------------------------------------- the index */
+
+  const docs = KB.map((entry) => {
+    // title and tags count double/triple, code samples are left out entirely:
+    // they are full of words ("hello", "world") that pull the ranking off-topic.
+    const text = [
+      entry.title,
+      entry.title,
+      entry.title,
+      entry.tags,
+      entry.tags,
+      entry.answer,
+      entry.gotcha || "",
+    ].join(" ");
+    const tf = new Map();
+    let len = 0;
+    for (const t of tokenize(text)) {
+      tf.set(t, (tf.get(t) || 0) + 1);
+      len++;
+    }
+    return { entry, tf, len };
+  });
+
+  const df = new Map();
+  for (const d of docs) for (const t of d.tf.keys()) df.set(t, (df.get(t) || 0) + 1);
+  const AVG_LEN = docs.reduce((sum, d) => sum + d.len, 0) / (docs.length || 1);
+
+  /* ------------------------------------------------------- learned weights */
+
+  const model = {
+    up: {},      // entryId -> thumbs up
+    down: {},    // entryId -> thumbs down
+    terms: {},   // entryId -> { token: weight } learned from good questions
+    aliases: {}, // exact phrasing -> entryId
+    taught: 0,   // explicit corrections
+  };
+  let log = []; // every question asked, newest last (capped at 300)
+  let lastEntry = null;
+  let lastQuestion = ""; // the real question behind the current answer
+
+  const norm = (q) =>
+    String(q || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9 ]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  /* --------------------------------------------------------------- storage */
+
+  let dbPromise = null;
+  function db() {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve) => {
+        try {
+          const open = indexedDB.open(DB_NAME, 1);
+          open.onupgradeneeded = () => open.result.createObjectStore("kv");
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    return dbPromise;
+  }
+
+  async function read(key) {
+    const handle = await db();
+    if (handle) {
+      return new Promise((resolve) => {
+        try {
+          const req = handle.transaction("kv", "readonly").objectStore("kv").get(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(undefined);
+        } catch {
+          resolve(undefined);
+        }
+      });
+    }
+    try {
+      return JSON.parse(localStorage.getItem("idankal-mind:" + key) || "null");
+    } catch {
+      return null;
+    }
+  }
+
+  async function write(key, value) {
+    const handle = await db();
+    if (handle) {
+      return new Promise((resolve) => {
+        try {
+          const tx = handle.transaction("kv", "readwrite");
+          tx.objectStore("kv").put(value, key);
+          tx.oncomplete = resolve;
+          tx.onerror = resolve;
+        } catch {
+          resolve();
+        }
+      });
+    }
+    try {
+      localStorage.setItem("idankal-mind:" + key, JSON.stringify(value));
+    } catch {
+      /* storage blocked — the tutor still answers, it just forgets */
+    }
+  }
+
+  let saveTimer = null;
+  function persist() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => write("model", model), 250);
+  }
+
+  /* --------------------------------------------------------------- ranking */
+
+  function rank(query) {
+    const qTokens = tokenize(query);
+    if (!qTokens.length) return [];
+    const aliasKey = norm(query);
+    const seen = new Set();
+
+    const scored = docs.map((d) => {
+      let score = 0;
+      for (const t of qTokens) {
+        if (seen.has(t)) continue;
+        const tf = d.tf.get(t);
+        if (tf) {
+          const idf = Math.log(1 + (docs.length - (df.get(t) || 0) + 0.5) / ((df.get(t) || 0) + 0.5));
+          score += (idf * (tf * 2.2)) / (tf + 1.2 * (0.25 + 0.75 * (d.len / AVG_LEN)));
+        }
+        const learned = model.terms[d.entry.id] && model.terms[d.entry.id][t];
+        if (learned) score += 1.9 * learned;
+      }
+
+      if (norm(d.entry.title) === aliasKey) score += 7;
+
+      // a short title that covers the whole question is almost always the answer
+      const titleTokens = tokenize(d.entry.title);
+      const covered = qTokens.filter((t) => titleTokens.includes(t)).length;
+      if (covered) {
+        score += 1;
+        score += 4.5 * (covered / (titleTokens.length || 1)) * (covered / qTokens.length);
+      }
+
+      if (model.aliases[aliasKey] === d.entry.id) score += 14;
+
+      const up = model.up[d.entry.id] || 0;
+      const down = model.down[d.entry.id] || 0;
+      score *= (1 + Math.min(up, 6) * 0.14) / (1 + Math.min(down, 6) * 0.22);
+
+      return { entry: d.entry, score };
+    });
+
+    return scored.filter((r) => r.score > 0.01).sort((a, b) => b.score - a.score);
+  }
+
+  /* ------------------------------------------------------------- answering */
+
+  const FOLLOW_UPS = [
+    { kind: "example", re: /\b(example|show me|demo|sample)\b/ },
+    { kind: "more", re: /\b(more|explain|why|detail|elaborate|deeper)\b/ },
+    { kind: "simpler", re: /\b(simpler|simple|eli5|easier|plain english)\b/ },
+    { kind: "run", re: /\b(run|try it|execute|playground)\b/ },
+  ];
+
+  function followUp(query) {
+    const q = norm(query);
+    if (!q || !lastEntry) return null;
+    if (q.split(" ").length > 4) return null; // a real question, not a nudge
+    for (const f of FOLLOW_UPS) if (f.re.test(q)) return f.kind;
+    return null;
+  }
+
+  function respond(query) {
+    const q = String(query || "").trim();
+    if (!q) return { kind: "empty" };
+
+    const follow = followUp(q);
+    if (follow) {
+      if (follow === "run") return { kind: "run", entry: lastEntry };
+      return { kind: "follow", mode: follow, entry: lastEntry };
+    }
+
+    const results = rank(q);
+    if (!results.length || results[0].score < UNKNOWN_AT) {
+      lastEntry = null;
+      return { kind: "unknown", query: q, near: results.slice(0, 3).map((r) => r.entry) };
+    }
+
+    lastEntry = results[0].entry;
+    lastQuestion = q;
+    return {
+      kind: "answer",
+      entry: results[0].entry,
+      score: results[0].score,
+      near: results.slice(1, 4).map((r) => r.entry),
+    };
+  }
+
+  /* -------------------------------------------------------------- learning */
+
+  function learn(entry, question) {
+    model.up[entry.id] = (model.up[entry.id] || 0) + 1;
+    const bag = (model.terms[entry.id] = model.terms[entry.id] || {});
+    for (const t of tokenize(question)) bag[t] = Math.min((bag[t] || 0) + 1, 5);
+    const key = norm(question);
+    if (key && key.split(" ").length <= 8) model.aliases[key] = entry.id;
+    persist();
+  }
+
+  function dislike(entry) {
+    model.down[entry.id] = (model.down[entry.id] || 0) + 1;
+    persist();
+  }
+
+  function teach(question, entry) {
+    model.aliases[norm(question)] = entry.id;
+    model.up[entry.id] = (model.up[entry.id] || 0) + 1;
+    model.taught += 1;
+    persist();
+  }
+
+  function remember(question, entryId, verdict) {
+    log.push({ q: question, id: entryId, verdict, at: Date.now() });
+    if (log.length > 300) log = log.slice(-300);
+    write("log", log);
+  }
+
+  if (typeof document === "undefined") {
+    window.idankalMind = { rank, respond, model, KB };
+    return;
+  }
+
+  /* -------------------------------------------------------------------- UI */
+
+  let logEl = null;
+  let busy = false;
+
+  const QUICK = [
+    "Why do I get IndentationError?",
+    "What is a list?",
+    "How do I round to 2 decimals?",
+    "What does // do?",
+    "Explain f-strings",
+    "How do I loop over a dictionary?",
+  ];
+
+  const panel = document.createElement("section");
+  const fab = document.createElement("button");
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function mailbox(question) {
+    const subject = encodeURIComponent("idankal question");
+    const body = encodeURIComponent(`${question}\n\n— sent from idankal's Pyi tutor`);
+    return `mailto:${EMAIL}?subject=${subject}&body=${body}`;
+  }
+
+  function build() {
+    fab.className = "fab";
+    fab.type = "button";
+    fab.id = "mind-fab";
+    fab.setAttribute("aria-label", "Ask Pyi, the Python tutor");
+    fab.innerHTML =
+      '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none">' +
+      '<path d="M12 21c-4.4 0-7-2.6-7-6.1 0-3.4 3.1-4.7 5.4-6.1 2-1.2 2.8-2.6 1.8-4.3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<circle cx="15.8" cy="6.6" r="2.4" stroke="currentColor" stroke-width="2"/>' +
+      '<path d="M8.5 17.5h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>' +
+      "<span>Ask Pyi</span>";
+
+    panel.className = "mind";
+    panel.id = "mind";
+    panel.hidden = true;
+    panel.setAttribute("aria-label", "Python tutor");
+    panel.innerHTML =
+      '<div class="mind__panel" role="dialog" aria-modal="true" aria-labelledby="mind-title">' +
+      '<header class="mind__top">' +
+      '<span class="mind__avatar" aria-hidden="true">py</span>' +
+      '<div class="mind__id"><b id="mind-title">Pyi</b><small>python tutor · on this device</small></div>' +
+      '<button class="icon-btn icon-btn--close" id="mind-close" type="button" aria-label="Close tutor">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>' +
+      "</button></header>" +
+      '<div class="mind__log" id="mind-log" role="log" aria-live="polite"></div>' +
+      '<div class="mind__chips" id="mind-chips"></div>' +
+      '<form class="mind__form" id="mind-form">' +
+      '<input id="mind-input" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" placeholder="Ask anything about Python…" aria-label="Your question" />' +
+      '<button class="mind__send" type="submit" aria-label="Send question">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none"><path d="M5 12h13m0 0-5-5m5 5-5 5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+      "</button></form>" +
+      '<p class="mind__foot" id="mind-foot">Learns from what you ask. Nothing leaves this device. Stuck for real? <a href="mailto:' +
+      EMAIL +
+      '">email Ahas</a>.</p>' +
+      "</div>";
+
+    document.body.append(fab, panel);
+    logEl = document.getElementById("mind-log");
+  }
+
+  function renderChips(items, onClick) {
+    const box = document.getElementById("mind-chips");
+    box.innerHTML = "";
+    items.forEach((item) => {
+      const isEntry = typeof item === "object";
+      const chip = el("button", "mind__chip", isEntry ? item.title : item);
+      chip.type = "button";
+      chip.onclick = () => {
+        if (onClick) onClick(item);
+        else ask(isEntry ? item.title : item);
+      };
+      box.append(chip);
+    });
+  }
+
+  function scrollLog() {
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function finish(card) {
+    logEl.append(card);
+    scrollLog();
+    return card;
+  }
+
+  function codeBlock(code, out) {
+    const wrap = el("div", "msg__code");
+    const head = el("div", "msg__code-head");
+    head.append(el("span", null, "python"));
+    const run = el("button", "msg__run", "Run");
+    run.type = "button";
+    run.onclick = () => openInPlayground(code);
+    head.append(run);
+    const pre = document.createElement("pre");
+    pre.append(el("code", null, code));
+    wrap.append(head, pre);
+    if (out) {
+      const outWrap = el("div", "msg__out");
+      outWrap.append(el("span", "msg__out-label", "output"), el("code", null, out));
+      wrap.append(outWrap);
+    }
+    return wrap;
+  }
+
+  function addUser(text) {
+    const row = el("div", "msg msg--user");
+    row.append(el("p", "msg__body", text));
+    return finish(row);
+  }
+
+  function addBot(payload) {
+    const card = el("div", "msg msg--bot");
+
+    if (payload.kind === "hello" || payload.kind === "text") {
+      card.append(el("p", "msg__body", payload.text));
+      return finish(card);
+    }
+
+    if (payload.kind === "unknown") {
+      card.append(el("p", "msg__body", "I do not have a note on that yet."));
+      if (payload.near && payload.near.length) {
+        card.append(el("p", "msg__hint", "Closest things I do know:"));
+        const wrap = el("div", "msg__chips");
+        payload.near.forEach((entry) => {
+          const chip = el("button", "mind__chip", entry.title);
+          chip.type = "button";
+          chip.onclick = () => ask(entry.title);
+          wrap.append(chip);
+        });
+        card.append(wrap);
+      }
+      const help = el("p", "msg__hint");
+      help.innerHTML =
+        'Still lost? <a href="' + mailbox(payload.query) + '">Email Ahas</a> — he reads everything sent to <a href="mailto:' + EMAIL + '">' + EMAIL + "</a>.";
+      card.append(help);
+      return finish(card);
+    }
+
+    if (payload.kind === "run") {
+      card.append(el("p", "msg__body", "Opening " + payload.entry.title + " in the playground."));
+      finish(card);
+      openInPlayground(payload.entry.code || "");
+      return card;
+    }
+
+    const entry = payload.entry;
+    card.append(el("h4", "msg__title", entry.title));
+
+    if (payload.kind === "follow" && payload.mode === "simpler") {
+      card.append(el("p", "msg__body", entry.answer.split(". ")[0] + "."));
+      card.append(el("p", "msg__body", "The example is the whole idea in code — run it and change a number."));
+    } else if (payload.kind === "follow" && payload.mode === "more") {
+      card.append(el("p", "msg__body", entry.answer));
+      card.append(el("p", "msg__body", entry.gotcha || "Try breaking the example on purpose, then read the error."));
+    } else {
+      card.append(el("p", "msg__body", entry.answer));
+    }
+
+    if (entry.code) card.append(codeBlock(entry.code, entry.out));
+    if (entry.gotcha && !(payload.kind === "follow" && payload.mode === "more")) {
+      card.append(el("p", "msg__gotcha", "Watch out: " + entry.gotcha));
+    }
+
+    if (entry.related && entry.related.length && !(payload.kind === "follow" && payload.mode === "simpler")) {
+      const wrap = el("div", "msg__chips");
+      entry.related.forEach((id) => {
+        const rel = KB.find((e) => e.id === id);
+        if (!rel) return;
+        const chip = el("button", "mind__chip", rel.title);
+        chip.type = "button";
+        chip.onclick = () => ask(rel.title);
+        wrap.append(chip);
+      });
+      if (wrap.children.length) card.append(wrap);
+    }
+
+    const question = payload.question || entry.title;
+    const votes = el("div", "msg__votes");
+    const yes = el("button", "vote", "Helpful");
+    const no = el("button", "vote vote--no", "Not this");
+    yes.type = "button";
+    no.type = "button";
+
+    yes.onclick = () => {
+      learn(entry, question);
+      remember(question, entry.id, "up");
+      votes.replaceWith(el("p", "msg__thanks", "Saved — I will rank that higher next time."));
+      updateFoot();
+    };
+
+    no.onclick = () => {
+      dislike(entry);
+      remember(question, entry.id, "down");
+      const closer =
+        payload.near && payload.near.length ? payload.near : KB.filter((e) => e.id !== entry.id).slice(0, 3);
+      const hint = el("p", "msg__hint", "Which one did you mean? Teach me and I will remember.");
+      const wrap = el("div", "msg__chips");
+      closer.slice(0, 3).forEach((alt) => {
+        const chip = el("button", "mind__chip", alt.title);
+        chip.type = "button";
+        chip.onclick = () => {
+          teach(question, alt);
+          wrap.replaceWith(
+            el("p", "msg__thanks", 'Taught: "' + question + '" now points at ' + alt.title + ".")
+          );
+          updateFoot();
+        };
+        wrap.append(chip);
+      });
+      votes.replaceWith(hint, wrap);
+      updateFoot();
+    };
+
+    votes.append(yes, no);
+    card.append(votes);
+
+    return finish(card);
+  }
+
+  function updateFoot() {
+    const foot = document.getElementById("mind-foot");
+    if (!foot) return;
+    const asks = log.length;
+    const taught = model.taught;
+    foot.innerHTML =
+      (asks ? asks + " question" + (asks === 1 ? "" : "s") + " seen on this device · " : "") +
+      (taught ? taught + " taught · " : "") +
+      'Nothing leaves this device. Stuck? <a href="mailto:' + EMAIL + '">email Ahas</a>.';
+  }
+
+  function typing() {
+    const row = el("div", "msg msg--bot msg--typing");
+    row.innerHTML = '<span class="msg__dot"></span><span class="msg__dot"></span><span class="msg__dot"></span>';
+    return finish(row);
+  }
+
+  function ask(question) {
+    const q = String(question || "").trim();
+    if (!q || busy || !logEl) return;
+    busy = true;
+    addUser(q);
+    remember(q, null, "asked");
+    const bubble = typing();
+    const payload = respond(q);
+    // a follow-up ("more", "run it") trains on the question that started it
+    payload.question = payload.kind === "follow" || payload.kind === "run" ? lastQuestion || q : q;
+
+    const weight = payload.entry ? payload.entry.answer.length : 40;
+    const wait = Math.min(750, 220 + weight * 1.4);
+
+    setTimeout(() => {
+      bubble.remove();
+      addBot(payload);
+      updateFoot();
+      busy = false;
+      if (payload.near && payload.near.length) renderChips(payload.near.map((e) => ({ title: e.title })));
+      else renderChips(QUICK);
+    }, wait);
+  }
+
+  function openInPlayground(code) {
+    const playBtn = document.getElementById("play-btn");
+    if (!playBtn) return;
+    close();
+    playBtn.click();
+    const area = document.getElementById("code");
+    if (area && code) {
+      area.value = code;
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+      setTimeout(() => {
+        const run = document.getElementById("play-run");
+        if (run) run.click();
+      }, 300);
+    }
+  }
+
+  function open() {
+    panel.hidden = false;
+    document.body.classList.add("mind-open");
+    if (!logEl.children.length) {
+      addBot({
+        kind: "hello",
+        text: "Hi — I'm Pyi. Ask me about anything in the course, or any Python question you are stuck on. I answer from hand-written notes stored in this page, not a server.",
+      });
+      renderChips(QUICK);
+    }
+    updateFoot();
+    setTimeout(() => {
+      const input = document.getElementById("mind-input");
+      if (input && !window.matchMedia("(hover: none)").matches) input.focus();
+    }, 240);
+  }
+
+  function close() {
+    panel.hidden = true;
+    document.body.classList.remove("mind-open");
+  }
+
+  async function boot() {
+    build();
+    const savedModel = await read("model");
+    if (savedModel && typeof savedModel === "object") Object.assign(model, savedModel);
+    const savedLog = await read("log");
+    if (Array.isArray(savedLog)) log = savedLog;
+    updateFoot();
+
+    fab.addEventListener("click", () => (panel.hidden ? open() : close()));
+    document.getElementById("mind-close").addEventListener("click", close);
+    panel.addEventListener("click", (e) => {
+      if (e.target === panel) close();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !panel.hidden) close();
+    });
+    document.getElementById("mind-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = document.getElementById("mind-input");
+      const value = input.value;
+      input.value = "";
+      ask(value);
+    });
+
+    const rail = document.getElementById("ask-hero");
+    if (rail) rail.addEventListener("click", open);
+
+    setTimeout(() => fab.classList.add("fab--in"), 1400);
+  }
+
+  window.idankalMind = {
+    open,
+    close,
+    ask,
+    rank,
+    respond,
+    model,
+    KB,
+    get log() {
+      return log;
+    },
+  };
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();

@@ -1,0 +1,14 @@
+{
+  "name": "idankal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "idankal \u2014 learn Python from scratch: eight game-like lessons, a browser playground and Pyi, an offline Python tutor. Built by Ahas Nimsandu.",
+  "author": "Ahas Nimsandu",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

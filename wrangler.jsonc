@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "j",
+  // "j" is the worker slot at j.ahas.workers.dev; it replaced the old orchid app,
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-12",
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "idankal-db",
+      "database_id": "945e9acd-b2f3-4cb4-b7a0-aa200b56f3ca"
+    }
+  ]
+}
