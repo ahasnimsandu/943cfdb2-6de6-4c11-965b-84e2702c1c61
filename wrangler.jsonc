@@ -5,6 +5,8 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-11-12",
   "observability": { "enabled": true },
+  // Free Workers AI allowance answers questions the local notes cannot.
+  "ai": { "binding": "AI" },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

@@ -40,6 +40,7 @@ question ─► tokenize ─► BM25 over 95 notes ─┬─► best answer + co
 - **Follow-ups.** *more*, *example*, *simpler* and *run it* act on the topic you were just reading; *run it* opens the answer's code in the playground and executes it.
 - **Tools.** Arithmetic, `n% of m`, length/mass/volume conversions, Celsius↔Fahrenheit, the clock, and word counts are answered deterministically instead of guessed.
 - **When it does not know**, it says so, offers the closest notes, and hands you a pre-filled email to the author instead of inventing something.
+- **When the notes truly run out**, the Worker calls `@cf/meta/llama-3.1-8b-instruct` on Workers AI — the free daily allowance on the project's own Cloudflare account, so there is no API key stored anywhere. Only the question text is sent. Answers are cached in D1 and shared between visitors, and two caps (12 questions per visitor per day, 220 per day overall) keep the allowance from being burned. Offline, or when a cap is reached, the old honest fallback appears instead.
 
 Retrieval accuracy on a 25-question eval set is 21/25 — and the four "misses" are defensible (*how to join strings* lands on the note titled "Joining strings"). Off-topic questions return nothing rather than a wrong answer.
 

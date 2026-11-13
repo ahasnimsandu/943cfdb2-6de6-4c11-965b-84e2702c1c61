@@ -5,7 +5,7 @@
      where the browser supports it)
    ========================================================================== */
 
-const CACHE = "idankal-v5";
+const CACHE = "idankal-v6";
 const SHELL = [
   "/",
   "/styles.css",

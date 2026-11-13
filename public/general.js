@@ -12,7 +12,7 @@ window.GENERAL_KB = [
     title: "What can you do?",
     tags: "who are you what can you do help about capabilities assistant",
     answer:
-      "I am Pyi, the tutor built into idankal. I answer questions about Python from 95 written notes, and I can also help with everyday things: arithmetic and percentages, unit conversions, dates, word counts, and about fifty general topics (science, geography, history, tech, money, study habits). Everything runs on this device.",
+      "I am Pyi, the tutor built into idankal. I answer questions about Python from 95 written notes, and I can also help with everyday things: arithmetic and percentages, unit conversions, dates, word counts, and about fifty general topics (science, geography, history, tech, money, study habits). Those notes run on this device; anything outside them goes to a language model on Cloudflare, and I say so in the answer.",
   },
   {
     id: "g-hello",

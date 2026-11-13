@@ -514,7 +514,7 @@
       '<div class="mind__panel" role="dialog" aria-modal="true" aria-labelledby="mind-title">' +
       '<header class="mind__top">' +
       '<span class="mind__avatar" aria-hidden="true">py</span>' +
-      '<div class="mind__id"><b id="mind-title">Pyi</b><small>python tutor · on this device</small></div>' +
+      '<div class="mind__id"><b id="mind-title">Pyi</b><small>python tutor · notes here, AI for the rest</small></div>' +
       '<button class="chip-btn mind__quiz" id="mind-quiz" type="button">Quiz me</button>' +
       '<button class="icon-btn icon-btn--close" id="mind-close" type="button" aria-label="Close tutor">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>' +
@@ -589,7 +589,8 @@
     const card = el("div", "msg msg--bot");
 
     if (payload.kind === "hello" || payload.kind === "text") {
-      card.append(el("p", "msg__body", payload.text));
+      if (payload.badge) card.append(el("p", "msg__kicker", payload.badge));
+      card.append(prose(payload.text));
       return finish(card);
     }
 
@@ -737,7 +738,41 @@
     foot.innerHTML =
       (asks ? asks + " question" + (asks === 1 ? "" : "s") + " seen on this device · " : "") +
       (taught ? taught + " taught · " : "") +
-      'Nothing leaves this device. Stuck? <a href="mailto:' + EMAIL + '">email Ahas</a>.';
+      'Notes stay on this device. Only questions they cannot answer are sent to Cloudflare\'s free AI. Stuck? <a href="mailto:' + EMAIL + '">email Ahas</a>.';
+  }
+
+  /* The bundled notes answer most things offline. When they cannot, ask the
+     Worker, which calls Workers AI and caches the answer for everyone. */
+  async function askModel(question) {
+    if (!navigator.onLine) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ q: question }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data && data.answer ? data : null;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
+  /* Answers from the model arrive with `code` in backticks; render those as code. */
+  function prose(text) {
+    const p = el("p", "msg__body");
+    String(text).split(/`([^`]{1,160})`/g).forEach((part, i) => {
+      if (!part) return;
+      if (i % 2) p.append(el("code", "inline-code", part));
+      else p.append(document.createTextNode(part));
+    });
+    return p;
   }
 
   function typing() {
@@ -760,12 +795,24 @@
     const weight = payload.entry ? payload.entry.answer.length : 40;
     const wait = Math.min(750, 220 + weight * 1.4);
 
-    setTimeout(() => {
+    setTimeout(async () => {
+      let remote = null;
+      if (payload.kind === "unknown") remote = await askModel(q);
       bubble.remove();
-      addBot(payload);
+
+      if (remote && remote.answer) {
+        addBot({
+          kind: "text",
+          badge: remote.cached ? "saved answer" : "answered by a language model",
+          text: remote.answer,
+        });
+      } else {
+        addBot(payload);
+      }
+
       updateFoot();
       busy = false;
-      if (payload.near && payload.near.length) renderChips(payload.near.map((e) => ({ title: e.title })));
+      if (!remote && payload.near && payload.near.length) renderChips(payload.near.map((e) => ({ title: e.title })));
       else renderChips(QUICK);
     }, wait);
   }
@@ -792,7 +839,7 @@
     if (!logEl.children.length) {
       addBot({
         kind: "hello",
-        text: "Hi — I'm Pyi. Ask me about Python, or about maths, science, history, money, study habits and other everyday things. I answer from hand-written notes stored in this page, not a server, and I will say when I do not know.",
+        text: "Hi — I'm Pyi. Ask me about Python, or about maths, science, history, money, study habits and other everyday things. I answer from notes stored in this page first; if a question is outside them, I ask a language model running on Cloudflare. I will tell you when I am not sure.",
       });
       renderChips(QUICK);
     }
