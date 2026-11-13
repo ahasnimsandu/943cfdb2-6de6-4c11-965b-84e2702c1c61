@@ -797,7 +797,10 @@
 
     setTimeout(async () => {
       let remote = null;
-      if (payload.kind === "unknown") remote = await askModel(q);
+      if (payload.kind === "unknown") {
+        bubble.append(el("p", "msg__hint", "Not in my notes — asking the model…"));
+        remote = await askModel(q);
+      }
       bubble.remove();
 
       if (remote && remote.answer) {
