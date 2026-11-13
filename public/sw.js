@@ -5,7 +5,7 @@
      where the browser supports it)
    ========================================================================== */
 
-const CACHE = "idankal-v4";
+const CACHE = "idankal-v5";
 const SHELL = [
   "/",
   "/styles.css",
@@ -15,6 +15,7 @@ const SHELL = [
   "/auth.js",
   "/reminders.js",
   "/kb.js",
+  "/general.js",
   "/mind.js",
   "/favicon.svg",
   "/manifest.webmanifest",

@@ -1956,3 +1956,8 @@ body.mind-open { overflow: hidden; }
 
   .results__card { animation: stepIn 0.4s var(--ease) both; }
 }
+
+/* --------------------------------------------------------------- calculator */
+
+.msg--calc { gap: 4px; }
+.calc__value { margin: 2px 0 0; font: 600 30px/1.1 var(--serif); letter-spacing: -0.01em; color: var(--forest); word-break: break-word; }

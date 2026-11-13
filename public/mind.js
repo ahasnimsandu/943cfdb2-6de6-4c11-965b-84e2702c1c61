@@ -13,7 +13,8 @@
   const KB = window.PY_KB || [];
   const EMAIL = "ahaspremakumara@icloud.com";
   const DB_NAME = "idankal-mind";
-  const UNKNOWN_AT = 2.4; // below this score Pyi admits it does not know
+  const UNKNOWN_AT = 2.4; // below this score a Python note is not a match
+  const GENERAL_AT = 8; // general knowledge needs a confident hit to answer
 
   /* ------------------------------------------------------- text processing */
 
@@ -94,30 +95,37 @@
 
   /* ------------------------------------------------------------- the index */
 
-  const docs = KB.map((entry) => {
-    // title and tags count double/triple, code samples are left out entirely:
-    // they are full of words ("hello", "world") that pull the ranking off-topic.
-    const text = [
-      entry.title,
-      entry.title,
-      entry.title,
-      entry.tags,
-      entry.tags,
-      entry.answer,
-      entry.gotcha || "",
-    ].join(" ");
-    const tf = new Map();
-    let len = 0;
-    for (const t of tokenize(text)) {
-      tf.set(t, (tf.get(t) || 0) + 1);
-      len++;
-    }
-    return { entry, tf, len };
-  });
+  /* One index per knowledge base: Python, and general knowledge. Titles and
+     tags count 3x/2x, code samples are left out — they are full of words
+     ("hello", "world") that drag the ranking off-topic. */
+  function buildIndex(entries) {
+    const docs = entries.map((entry) => {
+      const text = [
+        entry.title,
+        entry.title,
+        entry.title,
+        entry.tags,
+        entry.tags,
+        entry.answer,
+        entry.gotcha || "",
+      ].join(" ");
+      const tf = new Map();
+      let len = 0;
+      for (const t of tokenize(text)) {
+        tf.set(t, (tf.get(t) || 0) + 1);
+        len++;
+      }
+      return { entry, tf, len };
+    });
 
-  const df = new Map();
-  for (const d of docs) for (const t of d.tf.keys()) df.set(t, (df.get(t) || 0) + 1);
-  const AVG_LEN = docs.reduce((sum, d) => sum + d.len, 0) / (docs.length || 1);
+    const df = new Map();
+    for (const d of docs) for (const t of d.tf.keys()) df.set(t, (df.get(t) || 0) + 1);
+    const avg = docs.reduce((sum, d) => sum + d.len, 0) / (docs.length || 1);
+    return { docs, df, avg };
+  }
+
+  const PY = buildIndex(KB);
+  const GEN = buildIndex(window.GENERAL_KB || []);
 
   /* ------------------------------------------------------- learned weights */
 
@@ -207,7 +215,7 @@
 
   /* --------------------------------------------------------------- ranking */
 
-  function rank(query) {
+  function rankIn(index, query) {
     const qTokens = tokenize(query);
     if (!qTokens.length) return [];
     const aliasKey = norm(query);
@@ -224,13 +232,14 @@
     const qBigrams = [];
     for (let i = 0; i < qTokens.length - 1; i++) qBigrams.push(qTokens[i] + " " + qTokens[i + 1]);
 
-    const scored = docs.map((d) => {
+    const scored = index.docs.map((d) => {
       let score = 0;
       for (const t of terms) {
         const tf = d.tf.get(t);
         if (tf) {
-          const idf = Math.log(1 + (docs.length - (df.get(t) || 0) + 0.5) / ((df.get(t) || 0) + 0.5));
-          score += (idf * (tf * 2.2)) / (tf + 1.2 * (0.25 + 0.75 * (d.len / AVG_LEN)));
+          const hits = index.df.get(t) || 0;
+          const idf = Math.log(1 + (index.docs.length - hits + 0.5) / (hits + 0.5));
+          score += (idf * (tf * 2.2)) / (tf + 1.2 * (0.25 + 0.75 * (d.len / index.avg)));
         }
         const learned = model.terms[d.entry.id] && model.terms[d.entry.id][t];
         if (learned) score += 1.9 * learned;
@@ -263,6 +272,89 @@
     return scored.filter((r) => r.score > 0.01).sort((a, b) => b.score - a.score);
   }
 
+  function rank(query) {
+    return rankIn(PY, query);
+  }
+
+  /* ----------------------------------------------------------------- tools */
+
+  const num = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 1e6) / 1e6));
+
+  const LENGTH = { km: 1000, kilometer: 1000, kilometers: 1000, m: 1, meter: 1, meters: 1, cm: 0.01, mm: 0.001, mi: 1609.344, mile: 1609.344, miles: 1609.344, ft: 0.3048, feet: 0.3048, foot: 0.3048, in: 0.0254, inch: 0.0254, inches: 0.0254 };
+  const MASS = { kg: 1, kilogram: 1, kilograms: 1, g: 0.001, gram: 0.001, grams: 0.001, lb: 0.45359237, lbs: 0.45359237, pound: 0.45359237, pounds: 0.45359237, oz: 0.028349523, ounce: 0.028349523, ounces: 0.028349523 };
+  const VOLUME = { l: 1, liter: 1, liters: 1, litre: 1, ml: 0.001, gal: 3.785411784, gallon: 3.785411784, gallons: 3.785411784 };
+
+  function convert(value, from, to) {
+    const f = from.replace(/\.$/, "");
+    const t = to.replace(/\.$/, "");
+    const tempFrom = /^(c|celsius|f|fahrenheit)$/.test(f);
+    const tempTo = /^(c|celsius|f|fahrenheit)$/.test(t);
+    if (tempFrom || tempTo) {
+      if (!(tempFrom && tempTo)) return null;
+      const celsius = /^(c|celsius)$/.test(f) ? value : ((value - 32) * 5) / 9;
+      return /^(c|celsius)$/.test(t) ? celsius : (celsius * 9) / 5 + 32;
+    }
+    for (const table of [LENGTH, MASS, VOLUME]) {
+      if (table[f] && table[t] && table[f] !== undefined && table[t] !== undefined) {
+        // only convert within one family: metres to miles, never metres to kilos
+        const sameFamily = (LENGTH[f] && LENGTH[t]) || (MASS[f] && MASS[t]) || (VOLUME[f] && VOLUME[t]);
+        if (sameFamily) return (value * table[f]) / table[t];
+      }
+    }
+    return null;
+  }
+
+  function runTool(query) {
+    const text = query.toLowerCase().trim();
+
+    if (/\b(what time|what'?s the time|today'?s date|what day is it|what'?s the date)\b/.test(text)) {
+      const now = new Date();
+      return {
+        kind: "calc",
+        title: "Right now",
+        text: now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        extra: now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" }) + " — from your device's clock",
+      };
+    }
+
+    let m = text.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s*of\s*(\d+(?:\.\d+)?)/);
+    if (m) {
+      const value = (parseFloat(m[1]) / 100) * parseFloat(m[2]);
+      return { kind: "calc", title: `${m[1]}% of ${m[2]}`, text: num(value), extra: `${m[1]} ÷ 100 × ${m[2]}` };
+    }
+
+    m = text.match(/(-?\d+(?:\.\d+)?)\s*([a-z]+)\.?\s*(?:to|in|into|as)\s*([a-z]+)\.?/);
+    if (m) {
+      const result = convert(parseFloat(m[1]), m[2], m[3]);
+      if (result !== null) {
+        const rounded = Math.round(result * 10000) / 10000;
+        return { kind: "calc", title: `${m[1]} ${m[2]} in ${m[3]}`, text: num(rounded), extra: "unit conversion" };
+      }
+    }
+
+    m = text.match(/how many (words|characters|letters)\s*(?:are )?(?:in|does)?\s*["'](.+)["']/);
+    if (m) {
+      const body = m[2];
+      const count = m[1] === "words" ? body.trim().split(/\s+/).filter(Boolean).length : body.replace(/\s/g, "").length;
+      return { kind: "calc", title: `${count} ${m[1]}`, text: String(count), extra: body.length > 48 ? body.slice(0, 48) + "…" : body };
+    }
+
+    // arithmetic: only digits and operators ever reach the evaluator
+    const clean = text.replace(/\bwhat is\b|\bcalculate\b|\bhow much is\b|=|\?/g, " ").replace(/\^/g, "**").trim();
+    if (/^[\d\s+\-*/().%]+$/.test(clean) && /\d/.test(clean) && /[+\-*/%]/.test(clean)) {
+      try {
+        const value = Function('"use strict"; return (' + clean + ')')();
+        if (typeof value === "number" && Number.isFinite(value)) {
+          return { kind: "calc", title: clean.replace(/\*\*/g, "^"), text: num(Math.round(value * 1e9) / 1e9) };
+        }
+      } catch {
+        /* not a valid expression — fall through to the notes */
+      }
+    }
+
+    return null;
+  }
+
   /* ------------------------------------------------------------- answering */
 
   const FOLLOW_UPS = [
@@ -290,10 +382,33 @@
       return { kind: "follow", mode: follow, entry: lastEntry };
     }
 
-    const results = rank(q);
-    if (!results.length || results[0].score < UNKNOWN_AT) {
+    // arithmetic, percentages, units, the clock — deterministic, so answer first
+    const tool = runTool(q);
+    if (tool) {
       lastEntry = null;
-      return { kind: "unknown", query: q, near: results.slice(0, 3).map((r) => r.entry) };
+      return tool;
+    }
+
+    const results = rank(q);
+    const general = rankIn(GEN, q);
+    const pyScore = results.length ? results[0].score : 0;
+    const genScore = general.length ? general[0].score : 0;
+
+    // a decisive general-knowledge hit beats a weak Python coincidence
+    if (genScore >= GENERAL_AT && genScore > pyScore) {
+      lastEntry = null;
+      return {
+        kind: "general",
+        entry: general[0].entry,
+        score: genScore,
+        near: general.slice(1, 3).map((r) => r.entry),
+      };
+    }
+
+    if (pyScore < UNKNOWN_AT) {
+      lastEntry = null;
+      const near = [...results.slice(0, 2), ...general.slice(0, 2)].map((r) => r.entry);
+      return { kind: "unknown", query: q, near };
     }
 
     lastEntry = results[0].entry;
@@ -345,7 +460,7 @@
   }
 
   if (typeof document === "undefined") {
-    window.idankalMind = { rank, respond, model, KB };
+    window.idankalMind = { rank, rankIn, respond, model, KB, GEN };
     return;
   }
 
@@ -475,6 +590,31 @@
 
     if (payload.kind === "hello" || payload.kind === "text") {
       card.append(el("p", "msg__body", payload.text));
+      return finish(card);
+    }
+
+    if (payload.kind === "calc") {
+      card.classList.add("msg--calc");
+      card.append(el("p", "msg__kicker", payload.title));
+      card.append(el("p", "calc__value", payload.text));
+      if (payload.extra) card.append(el("p", "msg__hint", payload.extra));
+      return finish(card);
+    }
+
+    if (payload.kind === "general") {
+      card.append(el("p", "msg__kicker", "general knowledge"));
+      card.append(el("h4", "msg__title", payload.entry.title));
+      card.append(el("p", "msg__body", payload.entry.answer));
+      if (payload.near && payload.near.length) {
+        const wrap = el("div", "msg__chips");
+        payload.near.forEach((entry) => {
+          const chip = el("button", "mind__chip", entry.title);
+          chip.type = "button";
+          chip.onclick = () => ask(entry.title);
+          wrap.append(chip);
+        });
+        card.append(wrap);
+      }
       return finish(card);
     }
 
@@ -652,7 +792,7 @@
     if (!logEl.children.length) {
       addBot({
         kind: "hello",
-        text: "Hi — I'm Pyi. Ask me about anything in the course, or any Python question you are stuck on. I answer from hand-written notes stored in this page, not a server.",
+        text: "Hi — I'm Pyi. Ask me about Python, or about maths, science, history, money, study habits and other everyday things. I answer from hand-written notes stored in this page, not a server, and I will say when I do not know.",
       });
       renderChips(QUICK);
     }

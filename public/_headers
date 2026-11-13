@@ -35,6 +35,9 @@
 /mind.js
   Cache-Control: public, max-age=60, stale-while-revalidate=604800
 
+/general.js
+  Cache-Control: public, max-age=60, stale-while-revalidate=604800
+
 /styles.css
   Cache-Control: public, max-age=60, stale-while-revalidate=604800
 

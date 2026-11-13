@@ -1,6 +1,6 @@
 # idankal
 
-**learn Python from scratch — twelve lessons, real code in the browser, and a tutor that runs on your own device.**
+**learn Python from scratch — sixteen lessons, real code in the browser, and a tutor that runs on your own device.**
 
 [![Live](https://img.shields.io/badge/live-j.ahas.workers.dev-C9F45E?style=flat-square&labelColor=0F3D33)](https://j.ahas.workers.dev)
 [![License](https://img.shields.io/badge/license-MIT-C9F45E?style=flat-square&labelColor=0F3D33)](LICENSE)
@@ -16,9 +16,9 @@ idankal is a free Python course that behaves like a game and costs nothing to ru
 
 | | |
 |---|---|
-| **12 lessons, 150 steps** | From `print("hello")` to classes, files, error handling and a contact book that saves to disk. Teaching cards, multiple choice, ordering puzzles and typed answers, all graded instantly. |
+| **16 lessons, 207 steps** | From `print("hello")` to classes, files, error handling, APIs and a contact book that saves to disk. Teaching cards, multiple choice, ordering puzzles and typed answers, all graded instantly. |
 | **A real Python playground** | [Skulpt](https://skulpt.org) compiles Python to JavaScript and runs it in the page. `print`, f-strings, functions, comprehensions, `import math` and `input()` all work. Infinite loops are stopped at 4 seconds. Nothing is sent to a server. |
-| **Pyi, the tutor** | Ask any Python question in plain English. 95 hand-written answers, retrieved by a BM25 model that runs in your browser and *learns from you* (see below). |
+| **Pyi, the tutor** | Ask any question in plain English. 95 Python answers plus 55 general notes, arithmetic, percentages, unit conversion and a quiz — retrieved by a BM25 model in your browser that *learns from you*. |
 | **Streaks, XP and ranks** | Daily goal ring, seven-day streak dots, XP per correct answer, ranks from Hatchling upwards. |
 | **Accounts that sync** | Email + password on Cloudflare D1, so XP and lesson history follow you between devices. Passwords are PBKDF2-SHA256 with a random salt; sessions are HttpOnly cookies. |
 | **Reminders** | Pick a time and idankal nudges you if you have not done a lesson that day — locally, through a service worker. |
@@ -34,10 +34,11 @@ question ─► tokenize ─► BM25 over 95 notes ─┬─► best answer + co
                   └─ learned terms ─────────┘
 ```
 
-- **Retrieval.** Titles are weighted 3×, tags 2×, answers 1×, and code samples are excluded — they introduced noise ("hello world" pulled towards the strings note). Scoring is BM25 with `k1=1.2, b=0.75` over a length-normalised corpus, plus a title-coverage bonus that settles questions like *what is a list*.
+- **Two corpora, one router.** Python notes are tried first; a decisive general-knowledge hit wins over a weak Python coincidence; the two engines share the same scorer. Titles are weighted 3×, tags 2×, answers 1×, and code samples are excluded — they introduced noise ("hello world" pulled towards the strings note). Scoring is BM25 with `k1=1.2, b=0.75` over a length-normalised corpus, plus a title-coverage bonus that settles questions like *what is a list*.
 - **Learning.** Every question is logged. **Helpful** raises that answer's weight, folds the question's words into that answer's vocabulary, and pins the exact phrasing as an alias, so the next person who types it gets it instantly. **Not this** lowers the weight and asks which note you meant — picking one teaches the mapping directly.
 - **Storage.** The model and the log live in IndexedDB (`idankal-mind`), so learning is per-device, survives reloads and works offline. Nothing about your questions leaves the browser.
 - **Follow-ups.** *more*, *example*, *simpler* and *run it* act on the topic you were just reading; *run it* opens the answer's code in the playground and executes it.
+- **Tools.** Arithmetic, `n% of m`, length/mass/volume conversions, Celsius↔Fahrenheit, the clock, and word counts are answered deterministically instead of guessed.
 - **When it does not know**, it says so, offers the closest notes, and hands you a pre-filled email to the author instead of inventing something.
 
 Retrieval accuracy on a 25-question eval set is 21/25 — and the four "misses" are defensible (*how to join strings* lands on the note titled "Joining strings"). Off-topic questions return nothing rather than a wrong answer.
@@ -75,7 +76,7 @@ public/
   index.html          the shell: hero, path, stats rail, overlays
   styles.css           paper + ink + lime design system, mobile first
   app.js               lesson engine, XP, streaks, path rendering
-  lessons.js           the 12 lessons, 150 steps, as plain data
+  lessons.js           the 16 lessons, 207 steps, as plain data
   playground.js        Skulpt loader, editor, run/stop, keyboard handling
   auth.js              account sheet, sign-up/sign-in, progress sync
   reminders.js         permission flow, daily scheduler, service worker bridge
@@ -109,6 +110,10 @@ wrangler.jsonc         Worker, assets and D1 bindings
   related: ["variables", "if"],
 }
 ```
+
+## Structured data and search
+
+The page ships four JSON-LD blocks — `WebSite`, `Person`, `Course`, plus `ItemList` (the full 16-lesson syllabus), `FAQPage` (six real questions about the course) and `SoftwareApplication` (free, educational) — alongside canonical, Open Graph, Twitter, `theme-color`, `robots` and hreflang metadata. `sitemap.xml` and `robots.txt` point at the canonical origin. Nothing is cloaked: every claim in the structured data is visible on the page.
 
 ## Roadmap
 
