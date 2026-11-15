@@ -741,23 +741,48 @@
       'Notes stay on this device. Only questions they cannot answer are sent to Cloudflare\'s free AI. Stuck? <a href="mailto:' + EMAIL + '">email Ahas</a>.';
   }
 
-  /* The bundled notes answer most things offline. When they cannot, ask the
-     Worker, which calls Workers AI and caches the answer for everyone. */
-  async function askModel(question) {
+  /* The bundled notes answer most things offline. When they cannot, the Worker
+     streams an answer from Workers AI and caches the finished text. */
+  const thread = []; // recent {q, a} pairs, so a follow-up keeps its subject
+
+  async function askModel(question, onText) {
     if (!navigator.onLine) return null;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const timer = setTimeout(() => controller.abort(), 45000);
     try {
       const res = await fetch("/api/ask", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ q: question }),
+        body: JSON.stringify({ q: question, stream: true, history: thread.slice(-3) }),
         signal: controller.signal,
       });
+      if (!res.ok) {
+        clearTimeout(timer);
+        return null;
+      }
+
+      // A cached answer arrives whole, as JSON.
+      const type = res.headers.get("content-type") || "";
+      if (type.indexOf("json") !== -1) {
+        clearTimeout(timer);
+        const data = await res.json();
+        if (!data || !data.answer) return null;
+        if (onText) onText(data.answer);
+        return { answer: data.answer, cached: true };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+        if (onText) onText(text);
+      }
       clearTimeout(timer);
-      if (!res.ok) return null;
-      const data = await res.json();
-      return data && data.answer ? data : null;
+      text = text.trim();
+      return text ? { answer: text, cached: false } : null;
     } catch {
       clearTimeout(timer);
       return null;
@@ -767,7 +792,9 @@
   /* Answers from the model arrive with `code` in backticks; render those as code. */
   function prose(text) {
     const p = el("p", "msg__body");
-    String(text).split(/`([^`]{1,160})`/g).forEach((part, i) => {
+    // a stray fenced block would otherwise land as one giant code span
+    const clean = String(text).replace(/```[a-z]*\n?/gi, "").replace(/\n{3,}/g, "\n\n");
+    clean.split(/`([^`]{1,160})`/g).forEach((part, i) => {
       if (!part) return;
       if (i % 2) p.append(el("code", "inline-code", part));
       else p.append(document.createTextNode(part));
@@ -797,18 +824,41 @@
 
     setTimeout(async () => {
       let remote = null;
+      let liveCard = null;
+      let liveBody = null;
+
       if (payload.kind === "unknown") {
         bubble.append(el("p", "msg__hint", "Not in my notes — asking the model…"));
-        remote = await askModel(q);
+        remote = await askModel(q, (text) => {
+          if (!liveCard) {
+            bubble.remove();
+            liveCard = el("div", "msg msg--bot");
+            liveCard.append(el("p", "msg__kicker", "answered by a language model"));
+            liveBody = el("p", "msg__body", "");
+            liveCard.append(liveBody);
+            finish(liveCard);
+          }
+          if (liveBody) liveBody.textContent = text;
+        });
       }
+
       bubble.remove();
 
       if (remote && remote.answer) {
-        addBot({
-          kind: "text",
-          badge: remote.cached ? "saved answer" : "answered by a language model",
-          text: remote.answer,
-        });
+        thread.push({ q: q, a: remote.answer.slice(0, 600) });
+        if (thread.length > 3) thread.shift();
+
+        if (liveCard) {
+          liveCard.innerHTML = "";
+          liveCard.append(el("p", "msg__kicker", remote.cached ? "saved answer" : "answered by a language model"));
+          liveCard.append(prose(remote.answer));
+        } else {
+          addBot({
+            kind: "text",
+            badge: remote.cached ? "saved answer" : "answered by a language model",
+            text: remote.answer,
+          });
+        }
       } else {
         addBot(payload);
       }
