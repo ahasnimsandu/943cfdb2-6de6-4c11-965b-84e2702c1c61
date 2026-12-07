@@ -1,6 +1,6 @@
 # idankal
 
-**learn Python from scratch — eighteen lessons, real code in the browser, and a tutor that runs on your own device.**
+**learn Python from scratch — twenty-one lessons, real code in the browser, and a tutor that runs on your own device.**
 
 [![Live](https://img.shields.io/badge/live-j.ahas.workers.dev-C9F45E?style=flat-square&labelColor=0F3D33)](https://j.ahas.workers.dev)
 [![License](https://img.shields.io/badge/license-MIT-C9F45E?style=flat-square&labelColor=0F3D33)](LICENSE)
@@ -16,7 +16,7 @@ idankal is a free Python course that behaves like a game and costs nothing to ru
 
 | | |
 |---|---|
-| **18 lessons, 240 steps** | From `print("hello")` to classes, files, error handling, APIs and a contact book that saves to disk. Teaching cards, multiple choice, ordering puzzles and typed answers, all graded instantly. |
+| **21 lessons, 278 steps** | From `print("hello")` to classes, files, error handling, APIs and a contact book that saves to disk. Teaching cards, multiple choice, ordering puzzles and typed answers, all graded instantly. |
 | **A real Python playground** | [Skulpt](https://skulpt.org) compiles Python to JavaScript and runs it in the page. `print`, f-strings, functions, comprehensions, `import math` and `input()` all work. Infinite loops are stopped at 4 seconds. Nothing is sent to a server. |
 | **Pyi, the tutor** | Ask any question in plain English. 95 Python answers plus 55 general notes, arithmetic, percentages, unit conversion and a quiz — retrieved by a BM25 model in your browser that *learns from you*. |
 | **Streaks, XP and ranks** | Daily goal ring, seven-day streak dots, XP per correct answer, ranks from Hatchling upwards. |
@@ -77,7 +77,7 @@ public/
   index.html          the shell: hero, path, stats rail, overlays
   styles.css           paper + ink + lime design system, mobile first
   app.js               lesson engine, XP, streaks, path rendering
-  lessons.js           the 18 lessons, 240 steps, as plain data
+  lessons.js           the 21 lessons, 278 steps, as plain data
   playground.js        Skulpt loader, editor, run/stop, keyboard handling
   auth.js              account sheet, sign-up/sign-in, progress sync
   reminders.js         permission flow, daily scheduler, service worker bridge

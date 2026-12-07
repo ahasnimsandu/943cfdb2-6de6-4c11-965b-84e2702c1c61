@@ -5,3 +5,11 @@ node_modules/
 .env.*
 *.log
 .DS_Store
+
+# build output for the IPFS bundle
+dist/
+
+.venv/
+node_modules/
+.DS_Store
+*.log
