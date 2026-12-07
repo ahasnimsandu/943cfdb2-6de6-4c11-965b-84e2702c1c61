@@ -13,3 +13,8 @@ dist/
 node_modules/
 .DS_Store
 *.log
+
+# IPFS credentials and the pinned CID
+.pinata.env
+.filebase.env
+.ipfs-cid
