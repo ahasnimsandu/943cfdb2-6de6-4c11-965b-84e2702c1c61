@@ -18,3 +18,4 @@ node_modules/
 .pinata.env
 .filebase.env
 .ipfs-cid
+.filebase-pin.json
