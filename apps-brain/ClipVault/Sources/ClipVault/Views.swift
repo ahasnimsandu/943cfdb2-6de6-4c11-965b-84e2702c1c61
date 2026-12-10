@@ -1,8 +1,23 @@
 import SwiftUI
 import AppKit
 
+final class ClipViewState: ObservableObject {
+    static let shared = ClipViewState()
+    @Published var search: String = ""
+    private init() {}
+}
+
 struct ContentView: View {
     @EnvironmentObject var controller: ClipboardController
+    @ObservedObject private var state = ClipViewState.shared
+
+    private var visibleItems: [ClipItem] {
+        let query = state.search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return controller.recentItems }
+        return controller.recentItems.filter {
+            $0.text.lowercased().contains(query) || $0.fileURLs.contains { $0.lastPathComponent.lowercased().contains(query) }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,6 +37,7 @@ struct ContentView: View {
                 .font(.system(.title2, design: .rounded))
                 .fontWeight(.semibold)
             Spacer()
+            SearchField(text: $state.search)
             if controller.isSensitive {
                 SensitiveBadge()
             }
@@ -41,6 +57,8 @@ struct ContentView: View {
         VStack(spacing: 0) {
             if controller.recentItems.isEmpty {
                 emptyState
+            } else if visibleItems.isEmpty {
+                noResults
             } else {
                 listView
             }
@@ -55,14 +73,32 @@ struct ContentView: View {
     private var listView: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                ForEach(controller.recentItems) { item in
+                ForEach(visibleItems) { item in
                     ClipRow(item: item)
+                        .contentShape(Rectangle())
+                        .onTapGesture { controller.copyToClipboard(item) }
+                        .help("Click to put this back on the clipboard")
                     Divider()
                 }
             }
             .padding(12)
         }
         .background(.background)
+    }
+
+    private var noResults: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 28))
+                .foregroundStyle(.quaternary)
+            Text("No match for “\(state.search)”")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Clear search") { state.search = "" }
+                .buttonStyle(.link)
+                .font(.caption)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var clearedSection: some View {
@@ -128,6 +164,12 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.tertiary)
             Spacer()
+            if !controller.recentItems.isEmpty {
+                Button("Clear history") { controller.clearHistory() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .help("Remove every saved clipboard item")
+            }
             if controller.autoClearEnabled {
                 Image(systemName: "clock.badge.checkmark")
                     .font(.caption2)
@@ -202,6 +244,35 @@ struct ClearedPill: View {
         .padding(.vertical, 4)
         .background(item.isSensitive ? Color.red.opacity(0.75) : Color.secondary.opacity(0.25), in: Capsule())
         .help(item.text)
+    }
+}
+
+struct SearchField: View {
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+            TextField("Search", text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .frame(width: 110)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.quaternary, in: Capsule())
     }
 }
 

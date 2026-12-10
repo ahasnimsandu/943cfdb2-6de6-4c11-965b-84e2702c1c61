@@ -267,6 +267,138 @@ struct LeftoverScan {
         return total
     }
 
+    // MARK: - Orphans
+
+    /// Leftover folders whose bundle ID belongs to no installed app.
+    struct OrphanScan {
+        static func find(limit: Int = 400) -> [LeftoverItem] {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let library = home.appendingPathComponent("Library")
+
+            let targets: [(URL, LeftoverItem.Kind, String)] = [
+                (library.appendingPathComponent("Application Support"), .applicationSupport, ""),
+                (library.appendingPathComponent("Caches"), .cache, ""),
+                (library.appendingPathComponent("Preferences"), .preference, ".plist"),
+                (library.appendingPathComponent("Containers"), .container, ""),
+                (library.appendingPathComponent("Group Containers"), .groupContainer, ""),
+                (library.appendingPathComponent("Saved Application State"), .savedState, ".savedState")
+            ]
+
+            var items: [LeftoverItem] = []
+
+            for (dir, kind, suffix) in targets {
+                guard let children = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { continue }
+                for child in children {
+                    guard items.count < limit else { break }
+                    var name = child
+                    if !suffix.isEmpty {
+                        guard name.hasSuffix(suffix) else { continue }
+                        name = String(name.dropLast(suffix.count))
+                    }
+                    let id = normalizedID(name)
+                    guard isBundleID(id) else { continue }
+                    guard !id.hasPrefix("com.apple.") else { continue }
+                    guard !id.hasPrefix("com.haspremakumara.") else { continue }
+                    guard !isInstalled(id, family: kind == .groupContainer) else { continue }
+
+                    let url = dir.appendingPathComponent(child)
+                    var isDirectory: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+                    items.append(LeftoverItem(
+                        path: url,
+                        name: child,
+                        kind: kind,
+                        size: LeftoverScan.size(of: url, isDirectory: isDirectory.boolValue),
+                        isDirectory: isDirectory.boolValue,
+                        needsAdmin: false
+                    ))
+                }
+            }
+
+            return items.sorted { $0.size > $1.size }
+        }
+
+        /// Drop a leading team ID, as in `6N38VWS5BX.ru.keepcoder.Telegram`.
+        static func normalizedID(_ name: String) -> String {
+            let parts = name.split(separator: ".")
+            guard parts.count > 2 else { return name }
+            let first = parts[0]
+            if first.count == 10, first.allSatisfy({ $0.isUppercase || $0.isNumber }) {
+                return parts.dropFirst().joined(separator: ".")
+            }
+            return name
+        }
+
+        private static let topLevelLabels: Set<String> = [
+            "com", "org", "net", "io", "edu", "gov", "co", "me", "app", "dev", "ai", "tv", "uk", "de", "ru", "jp", "cn"
+        ]
+
+        private static let fileSuffixes = [
+            ".apk", ".dmg", ".zip", ".pkg", ".txt", ".log", ".json", ".db", ".sqlite",
+            ".pdf", ".png", ".jpg", ".mp4", ".plist", ".lockfile", ".xml", ".html", ".dylib"
+        ]
+
+        static func isBundleID(_ name: String) -> Bool {
+            guard name.contains("."), !name.contains(" "), name.count >= 6 else { return false }
+            guard !name.hasPrefix("group.") else { return false }
+            let lower = name.lowercased()
+            if fileSuffixes.contains(where: { lower.hasSuffix($0) }) { return false }
+            let parts = name.split(separator: ".")
+            guard parts.count >= 2, parts.allSatisfy({ !$0.isEmpty }) else { return false }
+            // Either a full reverse-DNS name, or a known top level label + one part.
+            return parts.count >= 3 || topLevelLabels.contains(parts[0].lowercased())
+        }
+
+        private static var cachedInstalledIDs: Set<String>?
+
+        /// Bundle IDs of every app in the usual folders, plus anything LaunchServices knows.
+        static func installedBundleIDs() -> Set<String> {
+            if let cached = cachedInstalledIDs { return cached }
+            var ids = Set<String>()
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let roots = [
+                URL(fileURLWithPath: "/Applications"),
+                URL(fileURLWithPath: "/Applications/Utilities"),
+                URL(fileURLWithPath: "/System/Applications"),
+                URL(fileURLWithPath: "/System/Applications/Utilities"),
+                home.appendingPathComponent("Applications")
+            ]
+            for root in roots {
+                guard let enumerator = FileManager.default.enumerator(
+                    at: root, includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                ) else { continue }
+                for case let child as URL in enumerator {
+                    guard child.pathExtension == "app" else { continue }
+                    if let bundle = Bundle(url: child), let id = bundle.bundleIdentifier {
+                        ids.insert(id.lowercased())
+                    }
+                }
+            }
+            cachedInstalledIDs = ids
+            return ids
+        }
+
+        static func isInstalled(_ bundleID: String, family: Bool = false) -> Bool {
+            let id = bundleID.lowercased()
+            if NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil { return true }
+            if NSWorkspace.shared.urlForApplication(withBundleIdentifier: id.replacingOccurrences(of: "_", with: "-")) != nil { return true }
+            let installed = installedBundleIDs()
+            if installed.contains(id) { return true }
+            // Helper apps and extensions share the owner's prefix, e.g. com.x.y.OpenInApp.
+            for candidate in installed {
+                if id.hasPrefix(candidate + ".") { return true }
+                if candidate.hasPrefix(id + ".") { return true }
+            }
+            // Group containers are named after a vendor, not an app: com.adobe.GrowthSDK.
+            if family {
+                let vendor = id.split(separator: ".").prefix(2).joined(separator: ".")
+                if installed.contains(where: { $0.hasPrefix(vendor + ".") }) { return true }
+            }
+            return false
+        }
+    }
+
     // MARK: - App lookup
 
     /// Find the bundle ID of an installed app. Exact name first, then prefix, then contains.

@@ -31,6 +31,9 @@ struct ContentView: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
+            Button("Find orphans") { NSApp.sendAction(#selector(LeftoverSweepApp.scanOrphans), to: nil, from: nil) }
+                .buttonStyle(.link)
+                .help("Find leftover folders from apps that are no longer installed")
             Button("Scan…") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
                 .buttonStyle(.link)
                 .keyboardShortcut("s")
@@ -73,13 +76,21 @@ struct ContentView: View {
             Text(store.message ?? "No scan yet")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Text("Press ⌘S and type the name of an app you deleted.")
+                .frame(maxWidth: 440)
+            Text("Press ⌘S and type the name of an app you deleted, or let the app look for orphans.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-            Button("Scan for an app…") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .padding(.top, 2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+            HStack(spacing: 10) {
+                Button("Scan for an app…") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("Find orphans") { NSApp.sendAction(#selector(LeftoverSweepApp.scanOrphans), to: nil, from: nil) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(20)
@@ -119,6 +130,10 @@ struct ContentView: View {
                     .foregroundStyle(.orange)
                     .padding(.trailing, 4)
             }
+            Button("Export…") { NSApp.sendAction(#selector(LeftoverSweepApp.exportReport), to: nil, from: nil) }
+                .buttonStyle(.link)
+                .font(.caption)
+                .help("Save this list as a CSV file")
             Button("Select all") { store.selectAll() }
                 .buttonStyle(.link)
                 .font(.caption)

@@ -60,6 +60,10 @@ final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
         let scanFor = NSMenuItem(title: "Scan for App…", action: #selector(LeftoverSweepApp.scanForApp), keyEquivalent: "s")
         scanFor.target = self
         scanMenu.addItem(scanFor)
+
+        let orphans = NSMenuItem(title: "Find Orphans…", action: #selector(LeftoverSweepApp.scanOrphans), keyEquivalent: "O")
+        orphans.target = self
+        scanMenu.addItem(orphans)
         scanMenu.addItem(NSMenuItem.separator())
 
         let selectAll = NSMenuItem(title: "Select All", action: #selector(LeftoverSweepApp.selectAll), keyEquivalent: "a")
@@ -87,6 +91,10 @@ final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
         let copyPath = NSMenuItem(title: "Copy Paths", action: #selector(LeftoverSweepApp.copyPaths), keyEquivalent: "c")
         copyPath.target = self
         fileMenu.addItem(copyPath)
+
+        let export = NSMenuItem(title: "Export Report…", action: #selector(LeftoverSweepApp.exportReport), keyEquivalent: "e")
+        export.target = self
+        fileMenu.addItem(export)
     }
 
     @objc func scanForApp() {
@@ -110,6 +118,10 @@ final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
         guard !text.isEmpty else { return }
         ScanStore.shared.scan(appName: text)
     }
+
+    @objc func scanOrphans() { ScanStore.shared.scanOrphans() }
+
+    @objc func exportReport() { ScanStore.shared.exportReport() }
 
     @objc func selectAll() { ScanStore.shared.selectAll() }
     @objc func deselectAll() { ScanStore.shared.deselectAll() }
@@ -175,6 +187,55 @@ final class ScanStore: ObservableObject {
                     self.message = nil
                 }
             }
+        }
+    }
+
+    /// Look for leftovers whose app is no longer installed.
+    func scanOrphans() {
+        query = "orphans"
+        isScanning = true
+        message = nil
+        bundleID = nil
+        selectedIDs.removeAll()
+        results = []
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let items = LeftoverScan.OrphanScan.find()
+            let total = items.reduce(Int64(0)) { $0 + $1.size }
+            DispatchQueue.main.async {
+                self.results = items
+                self.totalSize = total
+                self.isScanning = false
+                if items.isEmpty {
+                    self.message = "No orphaned leftovers found. Every leftover folder belongs to an installed app."
+                } else {
+                    self.message = "\(items.count) leftover\(items.count == 1 ? "" : "s") from apps that are gone."
+                }
+            }
+        }
+    }
+
+    /// Write a CSV of the current list, or of the selected rows when some are selected.
+    func exportReport() {
+        let rows = selectedItems.isEmpty ? results : selectedItems
+        guard !rows.isEmpty else { return }
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "leftover-report.csv"
+        panel.canCreateDirectories = true
+        panel.message = "Save the leftover report"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        var csv = "path,kind,size_bytes,needs_sudo\n"
+        for item in rows {
+            let path = item.path.path.replacingOccurrences(of: "\"", with: "\"\"")
+            csv += "\"\(path)\",\(item.kind.rawValue),\(item.size),\(item.needsAdmin)\n"
+        }
+        do {
+            try csv.write(to: url, atomically: true, encoding: .utf8)
+            message = "Saved \(rows.count) row\(rows.count == 1 ? "" : "s") to \(url.lastPathComponent)."
+        } catch {
+            message = "Could not save the report: \(error.localizedDescription)"
         }
     }
 

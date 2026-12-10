@@ -2,8 +2,19 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+final class HubViewState: ObservableObject {
+    static let shared = HubViewState()
+    @Published var search: String = ""
+    private init() {}
+}
+
 struct ContentView: View {
     @EnvironmentObject var store: RecentFileStore
+    @ObservedObject private var state = HubViewState.shared
+
+    private var visibleFiles: [RecentFile] {
+        store.filtered(by: state.search)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -13,6 +24,8 @@ struct ContentView: View {
                 loadingView
             } else if store.files.isEmpty {
                 emptyView
+            } else if visibleFiles.isEmpty {
+                noResults
             } else {
                 listView
             }
@@ -88,16 +101,56 @@ struct ContentView: View {
     }
 
     private var listView: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(store.files) { file in
-                    RecentFileRow(file: file)
-                    Divider()
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                TextField("Search files", text: $state.search)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                if !state.search.isEmpty {
+                    Button { state.search = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.quaternary, in: Capsule())
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visibleFiles) { file in
+                        RecentFileRow(file: file)
+                        Divider()
+                    }
+                }
+                .padding(8)
+            }
         }
         .background(.background)
+    }
+
+    private var noResults: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 26))
+                .foregroundStyle(.quaternary)
+            Text("No match for \u{201C}\(state.search)\u{201D}")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Clear search") { state.search = "" }
+                .buttonStyle(.link)
+                .font(.caption)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var footerBar: some View {
@@ -183,6 +236,24 @@ struct RecentFileRow: View {
                 }
             }
             Spacer(minLength: 0)
+            Button {
+                store.reveal(file.url)
+            } label: {
+                Image(systemName: "folder")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Show in Finder")
+            Button {
+                store.forget(file.url)
+            } label: {
+                Image(systemName: "xmark.circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Forget this file")
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())

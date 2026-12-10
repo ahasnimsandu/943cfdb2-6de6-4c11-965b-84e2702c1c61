@@ -134,6 +134,9 @@ struct ContentView: View {
                         .buttonStyle(.link)
                         .font(.caption)
                 }
+                Button("Copy details") { NSApp.sendAction(#selector(SourceTraceApp.copyDetails), to: nil, from: nil) }
+                    .buttonStyle(.link)
+                    .font(.caption)
                 Button("Reveal in Finder") { NSApp.sendAction(#selector(SourceTraceApp.revealFile), to: nil, from: nil) }
                     .buttonStyle(.link)
                     .font(.caption)
@@ -166,6 +169,38 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("(\(RelativeDate.text(for: date)))")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 6) {
+                Text("Size")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 64, alignment: .leading)
+                Text(origin.sizeText)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            HStack(alignment: .top, spacing: 6) {
+                Text("SHA-256")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 64, alignment: .leading)
+                if let hash = origin.sha256 {
+                    Text(hash)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(3)
+                        .truncationMode(.middle)
+                } else {
+                    Text("not computed (folder or file larger than 512 MB)")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }

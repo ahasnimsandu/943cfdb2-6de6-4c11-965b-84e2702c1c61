@@ -84,6 +84,30 @@ final class ClipboardController: ObservableObject {
         clearTimer = timer
     }
 
+    /// Put a history item back on the clipboard without starting the clear timer.
+    func copyToClipboard(_ item: ClipItem) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(item.text, forType: .string)
+        if !item.fileURLs.isEmpty {
+            _ = pb.writeObjects(item.fileURLs.map { $0 as NSURL })
+        }
+        restoredText = item.text
+        lastItem = nil
+        isSensitive = item.isSensitive
+        clearTimer?.invalidate()
+        clearTimer = nil
+    }
+
+    func clearHistory() {
+        recentItems.removeAll()
+        clearedItems.removeAll()
+        lastItem = nil
+        isSensitive = false
+        clearTimer?.invalidate()
+        clearTimer = nil
+    }
+
     func clearClipboard() {
         clearTimer?.invalidate()
         clearTimer = nil
@@ -92,6 +116,9 @@ final class ClipboardController: ObservableObject {
             clearedItems.insert(last, at: 0)
             if clearedItems.count > 10 { clearedItems.removeLast() }
         }
+        // Restoring from history must not fill the cleared list with the item we
+        // are about to restore.
+
 
         NSPasteboard.general.clearContents()
         lastItem = nil

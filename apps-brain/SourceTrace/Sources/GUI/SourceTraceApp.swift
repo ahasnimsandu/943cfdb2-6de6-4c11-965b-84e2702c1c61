@@ -93,6 +93,10 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
         revealItem.target = self
         editMenu.addItem(revealItem)
 
+        let detailsItem = NSMenuItem(title: "Copy All Details", action: #selector(SourceTraceApp.copyDetails), keyEquivalent: "C")
+        detailsItem.target = self
+        editMenu.addItem(detailsItem)
+
         editMenu.addItem(NSMenuItem.separator())
         editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
         editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
@@ -128,6 +132,12 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
     @objc func revealFile() {
         guard let url = OriginStore.shared.currentOrigin?.fileURL else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc func copyDetails() {
+        guard let origin = OriginStore.shared.currentOrigin else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(origin.detailsText, forType: .string)
     }
 }
 

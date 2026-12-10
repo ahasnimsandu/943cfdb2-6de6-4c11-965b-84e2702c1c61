@@ -68,6 +68,12 @@ final class OpenLog {
         NotificationCenter.default.post(name: .openLogChanged, object: nil)
     }
 
+    func remove(_ url: URL) {
+        opens.removeValue(forKey: url.standardizedFileURL.path)
+        save()
+        NotificationCenter.default.post(name: .openLogChanged, object: nil)
+    }
+
     private func prune() {
         let cutoff = Date().addingTimeInterval(-60 * 60 * 24 * 90)
         opens = opens.filter { $0.value > cutoff }
@@ -111,6 +117,23 @@ final class RecentFileStore: ObservableObject {
 
     func clearHistory() {
         OpenLog.shared.removeAll()
+    }
+
+    func forget(_ url: URL) {
+        OpenLog.shared.remove(url)
+    }
+
+    func reveal(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// Files that match the search text. An empty search shows everything.
+    func filtered(by query: String) -> [RecentFile] {
+        let search = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !search.isEmpty else { return files }
+        return files.filter {
+            $0.name.lowercased().contains(search) || $0.url.path.lowercased().contains(search)
+        }
     }
 
     func refresh() {

@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import CryptoKit
 
 /// Where a file came from.
 struct FileOrigin: Identifiable, Equatable {
@@ -32,8 +33,25 @@ struct FileOrigin: Identifiable, Equatable {
     let source: Source
     /// True when the file carries a quarantine attribute but no URL in it.
     let quarantinedWithoutURL: Bool
+    let fileSize: Int64
+    let sha256: String?
 
     var fileName: String { fileURL.lastPathComponent }
+
+    var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+    }
+
+    /// Plain text summary for the clipboard.
+    var detailsText: String {
+        var lines = ["File: \(fileURL.path)"]
+        if let originURL { lines.append("Origin: \(originURL.absoluteString)") }
+        lines.append("Source: \(sourceTitle)")
+        if let originDate { lines.append("Downloaded: \(originDate.formatted(date: .abbreviated, time: .shortened))") }
+        lines.append("Size: \(sizeText)")
+        if let sha256 { lines.append("SHA-256: \(sha256)") }
+        return lines.joined(separator: "\n")
+    }
 
     var sourceTitle: String {
         quarantinedWithoutURL ? "Quarantine (no URL)" : source.title
@@ -46,14 +64,19 @@ enum OriginFinder {
             let fields = parseQuarantine(raw)
             let url = fields["URL"].flatMap { makeURL(from: $0) }
             let date = fields["Timestamp"].flatMap { timestampDate($0) }
+            let info = fileInfo(for: fileURL)
             return FileOrigin(
                 fileURL: fileURL,
                 originURL: url,
                 originDate: date,
                 source: .quarantine,
-                quarantinedWithoutURL: url == nil
+                quarantinedWithoutURL: url == nil,
+                fileSize: info.size,
+                sha256: info.hash
             )
         }
+
+        let info = fileInfo(for: fileURL)
 
         if let url = downloadOriginURL(for: fileURL) {
             return FileOrigin(
@@ -61,7 +84,9 @@ enum OriginFinder {
                 originURL: url,
                 originDate: nil,
                 source: .downloadAttribute,
-                quarantinedWithoutURL: false
+                quarantinedWithoutURL: false,
+                fileSize: info.size,
+                sha256: info.hash
             )
         }
 
@@ -70,8 +95,31 @@ enum OriginFinder {
             originURL: nil,
             originDate: nil,
             source: .notFound,
-            quarantinedWithoutURL: false
+            quarantinedWithoutURL: false,
+            fileSize: info.size,
+            sha256: info.hash
         )
+    }
+
+    /// Size and SHA-256 of the file. Hashing is capped so a huge file cannot hang the app.
+    static func fileInfo(for fileURL: URL) -> (size: Int64, hash: String?) {
+        let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .totalFileAllocatedSizeKey, .isRegularFileKey])
+        let size = Int64(values?.fileSize ?? 0)
+        guard values?.isRegularFile == true, size > 0, size <= 512 * 1024 * 1024 else {
+            return (size, nil)
+        }
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return (size, nil) }
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        var read: Int64 = 0
+        while read < 512 * 1024 * 1024 {
+            guard let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+            read += Int64(chunk.count)
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (size, digest)
     }
 
     static func quarantineString(for fileURL: URL) -> String? {
