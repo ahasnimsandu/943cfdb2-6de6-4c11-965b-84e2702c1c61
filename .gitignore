@@ -19,3 +19,8 @@ node_modules/
 .filebase.env
 .ipfs-cid
 .filebase-pin.json
+
+# macOS app bundles (binary output, not source)
+apps-brain/*/*.app
+apps-brain/*/build/
+apps-brain/testpkg/
