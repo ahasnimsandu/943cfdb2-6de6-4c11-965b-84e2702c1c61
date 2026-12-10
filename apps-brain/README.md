@@ -8,7 +8,7 @@ your Mac, and has no network code.
 | **ClipVault** | 1.2.0 | Watches the clipboard, marks passwords, API keys and tokens, and clears the clipboard after a delay you set. Search the history, click a row to put it back, and restore recently cleared items. |
 | **SourceTrace** | 1.2.0 | Shows the URL a file was downloaded from, using the quarantine record macOS writes. Also shows size and SHA-256, and copies all details as text. Command line tool included. |
 | **Leftover Sweep** | 1.2.0 | Finds files an app leaves behind after you delete it. Can also find orphans: leftover folders whose app is gone. Exports the list as CSV. Moves items to the Trash. |
-| **Recent Hub** | 2.2.0 | Menu bar list of files you opened. Logs real open events and adds Spotlight's last-used files as a fallback. Search, reveal in Finder, or forget a file. |
+| **Recent Hub** | 2.3.0 | Menu bar list of files you opened. Logs real open events and adds Spotlight's last-used files as a fallback. Search, reveal in Finder, or forget a file. Right click the icon for options and Quit. The icon hides itself in full screen. |
 
 ## Build
 
@@ -77,3 +77,8 @@ Exit status is 0 when an origin is found for every file, 1 otherwise.
 - **Recent Hub** cannot see opens inside other apps: macOS gives no API for that. Opens
   routed through Recent Hub are logged with exact times; other files come from
   Spotlight's last-used date, and are labelled "last used".
+- **Recent Hub full screen hiding** checks the window list: if a window covers the whole
+  display, or the menu bar window is gone and the usable area fills the screen, the icon
+  hides. Turn it off with right click ▸ Hide Icon in Full Screen.
+- **Recent Hub controls:** left click opens the list, right click or option click opens
+  the menu (Show, Open File, Refresh, Hide Icon in Full Screen, Quit).
