@@ -7,7 +7,8 @@ struct RecentFile: Identifiable, Equatable {
     let url: URL
     let name: String
     let icon: NSImage?
-    let date: Date?
+    let lastUsed: Date?
+    let modified: Date?
 
     var shortName: String {
         if name.count > 60 {
@@ -41,19 +42,17 @@ final class RecentFileStore: ObservableObject {
     static func fetchRecentFiles() -> [RecentFile] {
         var results: [RecentFile] = []
 
-        // Use Spotlight to find recently modified files in the user's home
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let predicate = NSPredicate(format: "kMDItemContentModificationDate >= %@ AND kMDItemFSContentChangeDate >= %@",
-            Date().addingTimeInterval(-86400 * 7) as NSDate,
-            Date().addingTimeInterval(-86400 * 7) as NSDate)
+        let weekAgo = Date().addingTimeInterval(-86400 * 7)
+        let predicate = NSPredicate(format: "kMDItemLastUsedDate >= %@", weekAgo as NSDate)
 
         let query = NSMetadataQuery()
         query.searchScopes = [NSMetadataQueryUserHomeScope]
         query.predicate = predicate
-        query.sortDescriptors = [NSSortDescriptor(key: NSMetadataItemContentModificationDateKey, ascending: false)]
+        query.sortDescriptors = [
+            NSSortDescriptor(key: NSMetadataItemLastUsedDateKey, ascending: false)
+        ]
 
         query.start()
-        // Give it a moment to populate
         Thread.sleep(forTimeInterval: 0.5)
 
         if let items = query.results as? [NSMetadataItem] {
@@ -63,8 +62,9 @@ final class RecentFileStore: ObservableObject {
                    url.isFileURL {
                     let name = url.lastPathComponent
                     let icon = NSWorkspace.shared.icon(forFile: url.path)
-                    let modDate = item.value(forAttribute: NSMetadataItemContentModificationDateKey) as? Date
-                    results.append(RecentFile(url: url, name: name, icon: icon, date: modDate))
+                    let lastUsed = item.value(forAttribute: NSMetadataItemLastUsedDateKey) as? Date
+                    let modified = item.value(forAttribute: NSMetadataItemContentModificationDateKey) as? Date
+                    results.append(RecentFile(url: url, name: name, icon: icon, lastUsed: lastUsed, modified: modified))
                 }
             }
         }

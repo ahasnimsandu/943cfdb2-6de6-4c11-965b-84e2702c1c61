@@ -11,6 +11,7 @@ final class ClipboardController: ObservableObject {
     @Published var clearAfterSeconds: Int = 30
     @Published var autoClearEnabled: Bool = true
     @Published var clearedCount: Int = 0
+    @Published var clearedItems: [ClipItem] = []
 
     private var cancellables = Set<AnyCancellable>()
     private var clearTimer: Timer?
@@ -23,6 +24,17 @@ final class ClipboardController: ObservableObject {
     }
 
     func stop() { clearTimer?.invalidate() }
+
+    func restoreLastCleared() {
+        guard let item = clearedItems.first else { return }
+        NSPasteboard.general.clearContents()
+        if let text = item.text.data(using: .utf8) {
+            NSPasteboard.general.setData(text, forType: .string)
+        }
+        for url in item.fileURLs {
+            NSPasteboard.general.writeObjects([url as NSURL])
+        }
+    }
 
     private func applyPreferences() {
         autoClearEnabled = UserDefaults.standard.bool(forKey: "autoClearEnabled")
@@ -68,6 +80,10 @@ final class ClipboardController: ObservableObject {
 
     func clearClipboard() {
         let pb = NSPasteboard.general
+        if let last = lastItem {
+            clearedItems.insert(last, at: 0)
+            if clearedItems.count > 10 { clearedItems.removeLast() }
+        }
         pb.clearContents()
         clearedCount += 1
         lastItem = nil
@@ -111,15 +127,17 @@ enum SecretDetector {
         let lower = t.lowercased()
 
         let patterns = [
-            #"[\"'`]?\s*(?:api[_\-]?key|apikey|secret|token|bearer)\s*[\"'`]?\s*[:=]\s*[\"'`]?\s*[^\s\"'`]{8,}"#,
-            #"(eyJ[a-zA-Z0-9_\-]*\.eyJ[a-zA-Z0-9_\-]*\.[a-zA-Z0-9_\-]+)"#,
-            #"(?:key|secret|token|api)\s*[:=]\s*[\"'`]?\s*[0-9a-fA-F]{16,64}"#,
+            #"[\\"'`]?\\s*(?:api[_\\-]?key|apikey|secret|token|bearer)\\s*[\\"'`]?\\s*[:=]\\s*[\\"'`]?\\s*[^\\s\\"'`]{8,}"#,
+            #"(eyJ[a-zA-Z0-9_\\-]*\\.eyJ[a-zA-Z0-9_\\-]*\\.[a-zA-Z0-9_\\-]+)"#,
+            #"(?:key|secret|token|api)\\s*[:=]\\s*[\\"'`]?\\s*[0-9a-fA-F]{16,64}"#,
             #"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"#,
-            #"(?:password|passwd|pwd)\s*[:=]\s*[\"'`]?\s*\S{4,}"#
+            #"(?:password|passwd|pwd)\\s*[:=]\\s*[\\"'`]?\\s*\\S{4,}"#
         ]
 
         for pattern in patterns {
-            if let _ = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]).firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)) {
+            if let _ = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]).firstMatch(
+                in: lower, range: NSRange(lower.startIndex..., in: lower)
+            ) {
                 return true
             }
         }

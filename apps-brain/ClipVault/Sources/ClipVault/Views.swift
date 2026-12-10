@@ -44,22 +44,12 @@ struct ContentView: View {
             } else {
                 listView
             }
+            if !controller.clearedItems.isEmpty {
+                Divider()
+                clearedSection
+            }
         }
         .frame(maxHeight: .infinity)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "doc.on.doc")
-                .font(.system(size: 40))
-                .foregroundStyle(.quaternary)
-            Text("Clipboard is empty")
-                .foregroundStyle(.tertiary)
-            Text("Copy something to see it here.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var listView: some View {
@@ -73,6 +63,55 @@ struct ContentView: View {
             .padding(12)
         }
         .background(.background)
+    }
+
+    private var clearedSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Recently cleared")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(controller.clearedItems.count)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Button("Restore last") { controller.restoreLastCleared() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+            Divider()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(controller.clearedItems) { item in
+                        ClearedPill(item: item)
+                    }
+                }
+            }
+        }
+        .background(.tertiary.opacity(0.1))
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "doc.on.doc")
+                .font(.system(size: 40))
+                .foregroundStyle(.quaternary)
+            Text("Clipboard is empty")
+                .foregroundStyle(.tertiary)
+            if !controller.clearedItems.isEmpty {
+                Text("\(controller.clearedItems.count) item\(controller.clearedItems.count == 1 ? "" : "s") cleared recently")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Restore last") { controller.restoreLastCleared() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            } else {
+                Text("Copy something to see it here.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var footerBar: some View {
@@ -127,6 +166,25 @@ struct ClipRow: View {
         }
         .padding(8)
         .background(.background)
+    }
+}
+
+struct ClearedPill: View {
+    let item: ClipItem
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: item.isSensitive ? "exclamationmark.triangle.fill" : "doc.fill")
+                .font(.system(size: 9))
+                .foregroundStyle(.white)
+            Text(item.displayText)
+                .font(.system(size: 10, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(item.isSensitive ? .red.opacity(0.15) : .secondary.opacity(0.1), in: Capsule())
     }
 }
 

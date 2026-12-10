@@ -16,7 +16,7 @@ struct ContentView: View {
                 listView
             }
         }
-        .frame(width: 300, height: 400)
+        .frame(width: 330, height: 420)
     }
 
     private var headerBar: some View {
@@ -95,8 +95,8 @@ struct RecentFileRow: View {
                     .font(.system(.caption, design: .rounded))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if let date = file.date {
-                    Text(ShortDateFormatter.format(date))
+                if let d = file.lastUsed {
+                    Text(ShortDateFormatter.format(d))
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
                 }

@@ -94,13 +94,13 @@ struct ContentView: View {
 
     private var resultHeader: some View {
         HStack {
-            Text(store.currentOrigin!.fileName)
+            Text(store.currentOrigin?.fileName ?? "file")
                 .font(.system(.headline, design: .monospaced))
                 .lineLimit(1)
             Spacer()
-            Image(systemName: store.currentOrigin!.source.iconName)
+            Image(systemName: sourceIconName(store.currentOrigin?.source ?? ""))
                 .foregroundStyle(.secondary)
-            Text(store.currentOrigin!.source.rawValue)
+            Text(sourceDisplayName(store.currentOrigin?.source ?? ""))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -194,9 +194,9 @@ struct ContentView: View {
                 .foregroundStyle(.tertiary)
             Spacer()
             if store.currentOrigin != nil {
-                Text("found via \(store.currentOrigin!.source.rawValue)")
+                Text("found via \(sourceDisplayName(store.currentOrigin?.source ?? ""))")
                     .font(.caption)
-                    .foregroundStyle(store.currentOrigin!.originURL != nil ? .green : .orange)
+                    .foregroundStyle(store.currentOrigin?.originURL != nil ? .green : .orange)
             }
         }
         .padding(.horizontal, 14)
@@ -210,25 +210,27 @@ struct HistoryRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: origin.source.iconName)
+            Image(systemName: sourceIconName(origin.source))
                 .font(.caption)
                 .foregroundStyle(origin.originURL != nil ? .green : .orange)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
-                Text(origin.shortFileName)
+                Text(origin.fileName ?? "file")
                     .font(.caption)
                     .fontWeight(.medium)
                     .lineLimit(1)
-                Text(origin.displayOrigin)
+                Text(origin.originURL?.absoluteString ?? "unknown")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             Spacer()
-            Text(origin.modifiedDate.map { ShortRelativeDateFormatter.format($0) } ?? "")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+            if let d = origin.originDate {
+                Text(ShortRelativeDateFormatter.format(d))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .padding(.vertical, 4)
     }
@@ -244,5 +246,23 @@ private struct ShortRelativeDateFormatter {
         let formatter = DateFormatter()
         formatter.dateStyle = .short
         return formatter.string(from: date)
+    }
+}
+
+private func sourceIconName(_ source: String) -> String {
+    switch source {
+    case "quarantine": return "shield.fill"
+    case "download attribute": return "arrow.down.circle"
+    case "not found": return "questionmark.circle"
+    default: return "questionmark.folder"
+    }
+}
+
+private func sourceDisplayName(_ source: String) -> String {
+    switch source {
+    case "quarantine": return "Quarantine attribute"
+    case "download attribute": return "Download attribute"
+    case "not found": return "Not found"
+    default: return source
     }
 }
