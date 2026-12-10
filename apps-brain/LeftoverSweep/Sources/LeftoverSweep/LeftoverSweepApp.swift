@@ -17,18 +17,19 @@ final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
         let contentView = ContentView()
             .environmentObject(ScanStore.shared)
         let hosting = NSHostingView(rootView: contentView)
-        let frame = NSRect(x: 0, y: 0, width: 620, height: 520)
-        window = NSWindow(
+        let frame = NSRect(x: 0, y: 0, width: 660, height: 540)
+        let window = NSWindow(
             contentRect: frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window?.title = "Leftover Sweep"
-        window?.contentView = hosting
-        window?.center()
-        window?.isReleasedWhenClosed = false
-        window?.makeKeyAndOrderFront(nil)
+        window.title = "Leftover Sweep"
+        window.contentView = hosting
+        window.center()
+        window.isReleasedWhenClosed = false
+        window.makeKeyAndOrderFront(nil)
+        self.window = window
     }
 
     private func setupMenu() {
@@ -55,62 +56,76 @@ final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
         mainMenu.addItem(scanItem)
         let scanMenu = NSMenu()
         scanItem.submenu = scanMenu
-        scanMenu.addItem(NSMenuItem(
-            title: "Scan for App…",
-            action: #selector(LeftoverSweepApp.scanForApp),
-            keyEquivalent: "s"
-        ))
+
+        let scanFor = NSMenuItem(title: "Scan for App…", action: #selector(LeftoverSweepApp.scanForApp), keyEquivalent: "s")
+        scanFor.target = self
+        scanMenu.addItem(scanFor)
         scanMenu.addItem(NSMenuItem.separator())
-        scanMenu.addItem(NSMenuItem(
-            title: "Select All",
-            action: #selector(ScanStore.shared.selectAll),
-            keyEquivalent: "a"
-        ))
-        scanMenu.addItem(NSMenuItem(
-            title: "Deselect All",
-            action: #selector(ScanStore.shared.deselectAll),
-            keyEquivalent: "d"
-        ))
+
+        let selectAll = NSMenuItem(title: "Select All", action: #selector(LeftoverSweepApp.selectAll), keyEquivalent: "a")
+        selectAll.target = self
+        scanMenu.addItem(selectAll)
+
+        let deselectAll = NSMenuItem(title: "Deselect All", action: #selector(LeftoverSweepApp.deselectAll), keyEquivalent: "d")
+        deselectAll.target = self
+        scanMenu.addItem(deselectAll)
         scanMenu.addItem(NSMenuItem.separator())
-        scanMenu.addItem(NSMenuItem(
-            title: "Delete Selected",
-            action: #selector(ScanStore.shared.deleteSelected),
-            keyEquivalent: "delete"
-        ))
+
+        let moveToTrash = NSMenuItem(title: "Move Selected to Trash", action: #selector(LeftoverSweepApp.deleteSelected), keyEquivalent: "\u{8}")
+        moveToTrash.target = self
+        scanMenu.addItem(moveToTrash)
+
+        let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
+        mainMenu.addItem(fileItem)
+        let fileMenu = NSMenu()
+        fileItem.submenu = fileMenu
+
+        let reveal = NSMenuItem(title: "Reveal in Finder", action: #selector(LeftoverSweepApp.revealSelection), keyEquivalent: "r")
+        reveal.target = self
+        fileMenu.addItem(reveal)
+
+        let copyPath = NSMenuItem(title: "Copy Paths", action: #selector(LeftoverSweepApp.copyPaths), keyEquivalent: "c")
+        copyPath.target = self
+        fileMenu.addItem(copyPath)
     }
 
     @objc func scanForApp() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.message = "Enter the name of the app to scan for leftovers"
-        panel.prompt = "Scan"
-        // Use a text field instead — actually NSOpenPanel doesn't support text input well
-        // Use an alert for text input
         let alert = NSAlert()
         alert.messageText = "Scan for App Leftovers"
-        alert.informativeText = "Enter the app name or bundle ID to scan for leftover files."
+        alert.informativeText = "Type the name of an app you removed, or its bundle ID."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Scan")
         alert.addButton(withTitle: "Cancel")
-        alert.accessoryView = makeTextField()
-        alert.window.initialFirstResponder = alert.accessoryView
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            let text = (alert.accessoryView as? NSTextField)?.stringValue ?? ""
-            if !text.isEmpty {
-                ScanStore.shared.scan(appName: text)
-            }
-        }
-    }
 
-    private func makeTextField() -> NSTextField {
-        let field = NSTextField(labelWithString: "")
-        field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         field.placeholderString = "e.g. Xcode, com.apple.dt.Xcode"
         field.bezelStyle = .roundedBezel
-        return field
+        field.isEditable = true
+        field.font = .systemFont(ofSize: 13)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        ScanStore.shared.scan(appName: text)
+    }
+
+    @objc func selectAll() { ScanStore.shared.selectAll() }
+    @objc func deselectAll() { ScanStore.shared.deselectAll() }
+    @objc func deleteSelected() { ScanStore.shared.deleteSelected() }
+
+    @objc func revealSelection() {
+        let urls = ScanStore.shared.selectedItems.map { $0.path }
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
+    @objc func copyPaths() {
+        let paths = ScanStore.shared.selectedItems.map { $0.path.path }
+        guard !paths.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
     }
 }
 
@@ -121,71 +136,110 @@ final class ScanStore: ObservableObject {
     @Published var selectedIDs: Set<UUID> = []
     @Published var isScanning: Bool = false
     @Published var query: String = ""
+    @Published var bundleID: String?
     @Published var totalSize: Int64 = 0
-    @Published var error: String?
+    @Published var message: String?
+
+    var selectedItems: [LeftoverItem] {
+        results.filter { selectedIDs.contains($0.id) }
+    }
+
+    var selectedSize: Int64 {
+        selectedItems.reduce(0) { $0 + $1.size }
+    }
 
     private init() {}
 
     func scan(appName: String) {
         query = appName
         isScanning = true
-        error = nil
+        message = nil
         selectedIDs.removeAll()
+        results = []
+        bundleID = nil
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let scan = LeftoverScan(queryAppName: appName, queryBundleID: nil)
+            let foundID = LeftoverScan.bundleID(forAppNamed: appName)
+            let scan = LeftoverScan(queryAppName: appName, queryBundleID: foundID)
             let items = scan.scan()
+            let total = items.reduce(Int64(0)) { $0 + $1.size }
+
             DispatchQueue.main.async {
+                self.bundleID = foundID
                 self.results = items
-                self.totalSize = items.reduce(0) { $0 + $1.size }
+                self.totalSize = total
                 self.isScanning = false
                 if items.isEmpty {
-                    self.error = "No leftovers found for \"\(appName)\"."
+                    self.message = "No leftovers found for \"\(appName)\"."
+                } else {
+                    self.message = nil
                 }
             }
         }
     }
 
-    @objc func selectAll() {
+    func selectAll() {
         selectedIDs = Set(results.map { $0.id })
     }
 
-    @objc func deselectAll() {
+    func deselectAll() {
         selectedIDs.removeAll()
     }
 
-    @objc func deleteSelected() {
-        let toDelete = results.filter { selectedIDs.contains($0.id) }
-        let totalToDelete = toDelete.reduce(0) { $0 + $1.size }
+    func deleteSelected() {
+        let targets = selectedItems
+        guard !targets.isEmpty else { return }
+        let trashable = targets.filter { !$0.needsAdmin }
+        let blocked = targets.filter { $0.needsAdmin }
 
         let alert = NSAlert()
-        alert.messageText = "Delete \(toDelete.count) item\(toDelete.count == 1 ? "" : "s")?"
-        alert.informativeText = "This will permanently delete \(formatSize(totalToDelete)) of leftovers.\nThis cannot be undone."
+        alert.messageText = "Move \(trashable.count) item\(trashable.count == 1 ? "" : "s") to the Trash?"
+        alert.informativeText = "This frees \(Self.format(trashable.reduce(Int64(0)) { $0 + $1.size })). "
+            + "You can put the items back from the Trash."
+            + (blocked.isEmpty ? "" : "\n\n\(blocked.count) system item\(blocked.count == 1 ? "" : "s") in /Library or /System will be skipped. Remove those with sudo.")
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        if alert.runModal() == .alertFirstButtonReturn {
-            isScanning = true
-            DispatchQueue.global(qos: .userInitiated).async {
-                var deleted = 0
-                for item in toDelete {
-                    try? FileManager.default.removeItem(at: item.path)
-                    deleted += 1
+        isScanning = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var moved: [UUID] = []
+            var failures: [String] = []
+
+            for item in trashable {
+                do {
+                    try FileManager.default.trashItem(at: item.path, resultingItemURL: nil)
+                    moved.append(item.id)
+                } catch {
+                    failures.append(item.name)
                 }
-                DispatchQueue.main.async {
-                    self.results.removeAll { toDelete.contains($0) }
-                    self.selectedIDs.removeAll()
-                    self.totalSize = self.results.reduce(0) { $0 + $1.size }
-                    self.isScanning = false
+            }
+
+            DispatchQueue.main.async {
+                self.results.removeAll { moved.contains($0.id) }
+                self.selectedIDs.subtract(moved)
+                self.totalSize = self.results.reduce(Int64(0)) { $0 + $1.size }
+                self.isScanning = false
+
+                if failures.isEmpty {
+                    self.message = "Moved \(moved.count) item\(moved.count == 1 ? "" : "s") to the Trash."
+                } else {
+                    let alert = NSAlert()
+                    alert.messageText = "\(failures.count) item\(failures.count == 1 ? "" : "s") could not be moved"
+                    alert.informativeText = failures.prefix(8).joined(separator: "\n")
+                        + (failures.count > 8 ? "\n…" : "")
+                    alert.alertStyle = .warning
+                    alert.runModal()
                 }
             }
         }
     }
 
-    private func formatSize(_ bytes: Int64) -> String {
+    static func format(_ bytes: Int64) -> String {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
         return formatter.string(fromByteCount: bytes)
     }
 }

@@ -13,10 +13,11 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
         return true
     }
 
-    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
-        let url = URL(fileURLWithPath: filename)
-        OriginStore.shared.trace(url)
-        return true
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        for path in filenames {
+            OriginStore.shared.trace(URL(fileURLWithPath: path))
+        }
+        sender.reply(toOpenOrPrint: .success)
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
@@ -27,18 +28,19 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
         let contentView = ContentView()
             .environmentObject(OriginStore.shared)
         let hosting = NSHostingView(rootView: contentView)
-        let frame = NSRect(x: 0, y: 0, width: 560, height: 440)
-        window = NSWindow(
+        let frame = NSRect(x: 0, y: 0, width: 620, height: 470)
+        let window = NSWindow(
             contentRect: frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window?.title = "SourceTrace"
-        window?.contentView = hosting
-        window?.center()
-        window?.isReleasedWhenClosed = false
-        window?.makeKeyAndOrderFront(nil)
+        window.title = "SourceTrace"
+        window.contentView = hosting
+        window.center()
+        window.isReleasedWhenClosed = false
+        window.makeKeyAndOrderFront(nil)
+        self.window = window
     }
 
     private func setupMenu() {
@@ -65,32 +67,35 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
         mainMenu.addItem(fileItem)
         let fileMenu = NSMenu()
         fileItem.submenu = fileMenu
-        fileMenu.addItem(NSMenuItem(
-            title: "Open File…",
-            action: #selector(SourceTraceApp.openFile),
-            keyEquivalent: "o"
-        ))
-        fileMenu.addItem(NSMenuItem.separator())
-        fileMenu.addItem(NSMenuItem(
-            title: "Clear",
-            action: #selector(OriginStore.shared.clear),
-            keyEquivalent: "k"
-        ))
+
+        let openItem = NSMenuItem(title: "Open File…", action: #selector(SourceTraceApp.openFile), keyEquivalent: "o")
+        openItem.target = self
+        fileMenu.addItem(openItem)
+
+        let clearItem = NSMenuItem(title: "Clear", action: #selector(SourceTraceApp.clear), keyEquivalent: "k")
+        clearItem.target = self
+        fileMenu.addItem(clearItem)
 
         let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
         mainMenu.addItem(editItem)
         let editMenu = NSMenu()
         editItem.submenu = editMenu
-        editMenu.addItem(NSMenuItem(
-            title: "Copy URL",
-            action: #selector(SourceTraceApp.copyURL),
-            keyEquivalent: "c"
-        ))
-        editMenu.addItem(NSMenuItem(
-            title: "Open URL in Browser",
-            action: #selector(SourceTraceApp.openURL),
-            keyEquivalent: "o"
-        ))
+
+        let copyItem = NSMenuItem(title: "Copy Origin URL", action: #selector(SourceTraceApp.copyURL), keyEquivalent: "c")
+        copyItem.target = self
+        editMenu.addItem(copyItem)
+
+        let browseItem = NSMenuItem(title: "Open Origin in Browser", action: #selector(SourceTraceApp.openURL), keyEquivalent: "b")
+        browseItem.target = self
+        editMenu.addItem(browseItem)
+
+        let revealItem = NSMenuItem(title: "Reveal File in Finder", action: #selector(SourceTraceApp.revealFile), keyEquivalent: "r")
+        revealItem.target = self
+        editMenu.addItem(revealItem)
+
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
     }
 
     @objc func openFile() {
@@ -99,11 +104,14 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.message = "Select a file to trace its origin"
-        panel.begin { response in
-            if response == .OK, let url = panel.url {
-                OriginStore.shared.trace(url)
-            }
+        panel.prompt = "Trace"
+        if panel.runModal() == .OK, let url = panel.url {
+            OriginStore.shared.trace(url)
         }
+    }
+
+    @objc func clear() {
+        OriginStore.shared.clear()
     }
 
     @objc func copyURL() {
@@ -116,6 +124,11 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
         guard let url = OriginStore.shared.currentOrigin?.originURL else { return }
         NSWorkspace.shared.open(url)
     }
+
+    @objc func revealFile() {
+        guard let url = OriginStore.shared.currentOrigin?.fileURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
 }
 
 final class OriginStore: ObservableObject {
@@ -124,22 +137,18 @@ final class OriginStore: ObservableObject {
     @Published var currentOrigin: FileOrigin?
     @Published var history: [FileOrigin] = []
     @Published var isLoading: Bool = false
-    @Published var error: String?
 
     private init() {}
 
     func trace(_ url: URL) {
         isLoading = true
-        error = nil
-
         DispatchQueue.global(qos: .userInitiated).async {
             let origin = OriginFinder.findOrigin(for: url)
             DispatchQueue.main.async {
                 self.currentOrigin = origin
+                self.history.removeAll { $0.fileURL.path == origin.fileURL.path }
                 self.history.insert(origin, at: 0)
-                if self.history.count > 20 {
-                    self.history.removeLast()
-                }
+                if self.history.count > 15 { self.history.removeLast() }
                 self.isLoading = false
             }
         }
@@ -147,6 +156,5 @@ final class OriginStore: ObservableObject {
 
     @objc func clear() {
         currentOrigin = nil
-        error = nil
     }
 }

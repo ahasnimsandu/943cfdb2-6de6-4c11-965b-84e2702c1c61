@@ -7,7 +7,9 @@ struct LeftoverItem: Identifiable, Equatable {
     let name: String
     let kind: Kind
     let size: Int64
-    let isContainer: Bool
+    let isDirectory: Bool
+    /// True for /Library and /System locations: the app cannot move these to the Trash.
+    let needsAdmin: Bool
 
     enum Kind: String, Equatable, CaseIterable {
         case applicationSupport = "Application Support"
@@ -16,36 +18,37 @@ struct LeftoverItem: Identifiable, Equatable {
         case log = "Log"
         case container = "Container"
         case groupContainer = "Group Container"
-        case cookie = "Cookie"
         case savedState = "Saved State"
         case receipt = "Receipt"
         case launchAgent = "Launch Agent"
         case launchDaemon = "Launch Daemon"
-        case other = "Other"
 
         var iconName: String {
             switch self {
             case .applicationSupport: return "folder"
             case .cache: return "memorychip"
-            case .preference: return "gear"
+            case .preference: return "gearshape"
             case .log: return "doc.text"
             case .container: return "square.split.2x1"
             case .groupContainer: return "square.on.square"
-            case .cookie: return "browser"
             case .savedState: return "clock.arrow.circlepath"
             case .receipt: return "ticket"
-            case .launchAgent: return "ant.fill"
-            case .launchDaemon: return "ant.circle.fill"
-            case .other: return "questionmark.folder"
+            case .launchAgent: return "bolt.horizontal"
+            case .launchDaemon: return "bolt.horizontal.circle"
             }
         }
     }
 
     var shortPath: String {
-        if path.path.count > 70 {
-            return "…\(String(path.path.suffix(67)))"
-        }
-        return path.path
+        let path = self.path.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let shown = path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+        return shown.count > 72 ? "…" + String(shown.suffix(70)) : String(shown)
+    }
+
+    var isSystemPath: Bool {
+        let path = self.path.path
+        return path.hasPrefix("/System/") || path.hasPrefix("/Library/")
     }
 }
 
@@ -53,244 +56,247 @@ struct LeftoverScan {
     let queryAppName: String
     let queryBundleID: String?
 
+    private var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+    private var bundleID: String? { queryBundleID ?? Self.bundleID(forAppNamed: queryAppName) }
+
     func scan() -> [LeftoverItem] {
+        let id = bundleID
         var results: [LeftoverItem] = []
 
-        // Determine bundle ID from app name if not provided
-        let bundleID = queryBundleID ?? bundleIDForApp(named: queryAppName)
+        results += scanApplicationSupport(bundleID: id)
+        results += scanCaches(bundleID: id)
+        results += scanPreferences(bundleID: id)
+        results += scanLogs()
+        results += scanContainers(bundleID: id)
+        results += scanGroupContainers(bundleID: id)
+        results += scanSavedState(bundleID: id)
+        results += scanReceipts()
+        results += scanLaunchItems(bundleID: id)
 
-        // Scan locations
-        results.append(contentsOf: scanApplicationSupport(appName: queryAppName, bundleID: bundleID))
-        results.append(contentsOf: scanCaches(appName: queryAppName, bundleID: bundleID))
-        results.append(contentsOf: scanPreferences(appName: queryAppName, bundleID: bundleID))
-        results.append(contentsOf: scanLogs(appName: queryAppName, bundleID: bundleID))
-        results.append(contentsOf: scanContainers(bundleID: bundleID))
-        results.append(contentsOf: scanGroupContainers(bundleID: bundleID))
-        results.append(contentsOf: scanSavedState(bundleID: bundleID))
-        results.append(contentsOf: scanReceipts(appName: queryAppName))
-        results.append(contentsOf: scanLaunchAgents(appName: queryAppName, bundleID: bundleID))
-        results.append(contentsOf: scanLaunchDaemons(appName: queryAppName, bundleID: bundleID))
+        // Remove duplicates (the same path can match by name and by bundle ID).
+        var seen = Set<String>()
+        let unique = results.filter { item in
+            let key = item.path.path
+            if seen.contains(key) { return false }
+            seen.insert(key)
+            return true
+        }
 
-        // Sort by kind then path
-        results.sort { lhs, rhs in
-            if lhs.kind != rhs.kind {
-                return lhs.kind.rawValue < rhs.kind.rawValue
-            }
+        return unique.sorted { lhs, rhs in
+            if lhs.kind != rhs.kind { return lhs.kind.rawValue < rhs.kind.rawValue }
             return lhs.path.path < rhs.path.path
         }
-
-        return results
     }
 
-    private func scanApplicationSupport(appName: String, bundleID: String?) -> [LeftoverItem] {
+    // MARK: - Locations
+
+    private func scanApplicationSupport(bundleID: String?) -> [LeftoverItem] {
         var items: [LeftoverItem] = []
-
-        // ~/Library/Application Support/<app>
-        let homeAS = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support")
-        items.append(contentsOf: scanDirectory(homeAS, matching: appName, kind: .applicationSupport))
-
-        // ~/Library/Application Support/<bundle_id>
-        if let bid = bundleID {
-            let bidURL = homeAS.appendingPathComponent(bid)
-            if let item = makeItem(for: bidURL, kind: .applicationSupport) {
-                items.append(item)
-            }
-        }
-
-        // /Library/Application Support/<app>
-        let systemAS = URL(fileURLWithPath: "/Library/Application Support")
-        items.append(contentsOf: scanDirectory(systemAS, matching: appName, kind: .applicationSupport))
-        if let bid = bundleID {
-            let sysBidURL = systemAS.appendingPathComponent(bid)
-            if let item = makeItem(for: sysBidURL, kind: .applicationSupport) {
-                items.append(item)
-            }
-        }
-
-        return items
-    }
-
-    private func scanCaches(appName: String, bundleID: String?) -> [LeftoverItem] {
-        var items: [LeftoverItem] = []
-        let caches = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches")
-        items.append(contentsOf: scanDirectory(caches, matching: appName, kind: .cache))
-        if let bid = bundleID {
-            let bidURL = caches.appendingPathComponent(bid)
-            if let item = makeItem(for: bidURL, kind: .cache) {
-                items.append(item)
+        let dirs = [
+            home.appendingPathComponent("Library/Application Support"),
+            URL(fileURLWithPath: "/Library/Application Support")
+        ]
+        for dir in dirs {
+            items += matchChildren(of: dir, kind: .applicationSupport)
+            if let id = bundleID {
+                items += exact(dir.appendingPathComponent(id), kind: .applicationSupport)
             }
         }
         return items
     }
 
-    private func scanPreferences(appName: String, bundleID: String?) -> [LeftoverItem] {
+    private func scanCaches(bundleID: String?) -> [LeftoverItem] {
         var items: [LeftoverItem] = []
-        let prefs = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Preferences")
-        // Match both <app>.plist and <bundle_id>.plist
-        items.append(contentsOf: scanDirectory(prefs, matching: appName, kind: .preference))
-        if let bid = bundleID {
-            let bidPlist = prefs.appendingPathComponent(bid + ".plist")
-            if let item = makeItem(for: bidPlist, kind: .preference) {
-                items.append(item)
-            }
-            // Also check for group: prefix
-            if bid.hasPrefix("group:") {
-                let groupBid = String(bid.dropFirst(6))
-                let groupPlist = prefs.appendingPathComponent(groupBid + ".plist")
-                if let item = makeItem(for: groupPlist, kind: .preference) {
-                    items.append(item)
+        let dirs = [
+            home.appendingPathComponent("Library/Caches"),
+            URL(fileURLWithPath: "/Library/Caches")
+        ]
+        for dir in dirs {
+            items += matchChildren(of: dir, kind: .cache)
+        }
+        if let id = bundleID {
+            items += exact(home.appendingPathComponent("Library/Caches/\(id)"), kind: .cache)
+        }
+        return items
+    }
+
+    private func scanPreferences(bundleID: String?) -> [LeftoverItem] {
+        var items: [LeftoverItem] = []
+        let dirs = [
+            home.appendingPathComponent("Library/Preferences"),
+            URL(fileURLWithPath: "/Library/Preferences")
+        ]
+        for dir in dirs {
+            items += matchChildren(of: dir, kind: .preference)
+            if let id = bundleID {
+                items += exact(dir.appendingPathComponent(id + ".plist"), kind: .preference)
+                for suffix in [".plist", ".plist.lockfile"] {
+                    items += exact(dir.appendingPathComponent(id + suffix), kind: .preference)
                 }
             }
         }
-        // System preferences
-        let sysPrefs = URL(fileURLWithPath: "/Library/Preferences")
-        items.append(contentsOf: scanDirectory(sysPrefs, matching: appName, kind: .preference))
-        if let bid = bundleID {
-            let sysBidPlist = sysPrefs.appendingPathComponent(bid + ".plist")
-            if let item = makeItem(for: sysBidPlist, kind: .preference) {
-                items.append(item)
+        // Group preferences live under the group prefix.
+        if let id = bundleID, !id.hasPrefix("group:") {
+            let groupDir = home.appendingPathComponent("Library/Preferences")
+            if let children = try? FileManager.default.contentsOfDirectory(atPath: groupDir.path) {
+                for child in children where child.contains(id) {
+                    items += exact(groupDir.appendingPathComponent(child), kind: .preference)
+                }
             }
         }
         return items
     }
 
-    private func scanLogs(appName: String, bundleID: String?) -> [LeftoverItem] {
+    private func scanLogs() -> [LeftoverItem] {
         var items: [LeftoverItem] = []
-        let logs = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs")
-        items.append(contentsOf: scanDirectory(logs, matching: appName, kind: .log))
+        items += matchChildren(of: home.appendingPathComponent("Library/Logs"), kind: .log)
+        items += matchChildren(of: URL(fileURLWithPath: "/Library/Logs"), kind: .log)
         return items
     }
 
     private func scanContainers(bundleID: String?) -> [LeftoverItem] {
-        guard let bid = bundleID else { return [] }
-        var items: [LeftoverItem] = []
-        let containers = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Containers")
-        let bidURL = containers.appendingPathComponent(bid)
-        if let item = makeItem(for: bidURL, kind: .container) {
-            items.append(item)
-        }
-        return items
+        guard let id = bundleID else { return [] }
+        return exact(home.appendingPathComponent("Library/Containers/\(id)"), kind: .container)
     }
 
     private func scanGroupContainers(bundleID: String?) -> [LeftoverItem] {
-        guard let bid = bundleID else { return [] }
-        var items: [LeftoverItem] = []
-        let gc = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Group Containers")
-        let bidURL = gc.appendingPathComponent(bid)
-        if let item = makeItem(for: bidURL, kind: .groupContainer) {
-            items.append(item)
-        }
-        // Also check group: prefix
-        if bid.hasPrefix("group:") {
-            let groupBid = String(bid.dropFirst(6))
-            let groupURL = gc.appendingPathComponent(groupBid)
-            if let item = makeItem(for: groupURL, kind: .groupContainer) {
-                items.append(item)
+        guard let id = bundleID else { return [] }
+        let dir = home.appendingPathComponent("Library/Group Containers")
+        var items = exact(dir.appendingPathComponent(id), kind: .groupContainer)
+        let bare = id.hasPrefix("group.") ? String(id.dropFirst(6)) : id
+        items += exact(dir.appendingPathComponent(bare), kind: .groupContainer)
+        // Group containers are named <teamID>.<group>, so match the tail too.
+        if let children = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
+            for child in children where child.hasSuffix("." + bare) {
+                items += exact(dir.appendingPathComponent(child), kind: .groupContainer)
             }
         }
         return items
     }
 
     private func scanSavedState(bundleID: String?) -> [LeftoverItem] {
-        guard let bid = bundleID else { return [] }
+        guard let id = bundleID else { return [] }
+        return exact(
+            home.appendingPathComponent("Library/Saved Application State/\(id).savedState"),
+            kind: .savedState
+        )
+    }
+
+    private func scanReceipts() -> [LeftoverItem] {
         var items: [LeftoverItem] = []
-        let ss = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Saved Application State")
-        let stateURL = ss.appendingPathComponent(bid + ".savedState")
-        if let item = makeItem(for: stateURL, kind: .savedState) {
-            items.append(item)
-        }
+        items += matchChildren(of: URL(fileURLWithPath: "/Library/Receipts"), kind: .receipt)
+        items += matchChildren(of: URL(fileURLWithPath: "/private/var/db/receipts"), kind: .receipt, extensionFilter: nil)
         return items
     }
 
-    private func scanReceipts(appName: String) -> [LeftoverItem] {
+    private func scanLaunchItems(bundleID: String?) -> [LeftoverItem] {
         var items: [LeftoverItem] = []
-        // /Library/Receipts/<app>.omcoxa
-        let receipts = URL(fileURLWithPath: "/Library/Receipts")
-        items.append(contentsOf: scanDirectory(receipts, matching: appName, kind: .receipt))
-        // Also check for .bom files
-        return items
-    }
-
-    private func scanLaunchAgents(appName: String, bundleID: String?) -> [LeftoverItem] {
-        var items: [LeftoverItem] = []
-        let agentsDirs = [
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents"),
-            URL(fileURLWithPath: "/Library/LaunchAgents"),
-            URL(fileURLWithPath: "/System/Library/LaunchAgents")
+        let agents = [
+            home.appendingPathComponent("Library/LaunchAgents"),
+            URL(fileURLWithPath: "/Library/LaunchAgents")
         ]
-        for dir in agentsDirs {
-            let matching = queryBundleID ?? appName
-            items.append(contentsOf: scanDirectory(dir, matching: matching, kind: .launchAgent))
+        for dir in agents {
+            items += matchChildren(of: dir, kind: .launchAgent)
+        }
+        items += matchChildren(of: URL(fileURLWithPath: "/Library/LaunchDaemons"), kind: .launchDaemon)
+        return items
+    }
+
+    // MARK: - Matching
+
+    /// Children of `base` whose name contains the app name or bundle ID.
+    private func matchChildren(of base: URL, kind: LeftoverItem.Kind, extensionFilter: String? = nil) -> [LeftoverItem] {
+        guard let children = try? FileManager.default.contentsOfDirectory(atPath: base.path) else { return [] }
+        let name = queryAppName.lowercased()
+        let id = (queryBundleID ?? "").lowercased()
+        var items: [LeftoverItem] = []
+
+        for child in children {
+            let lower = child.lowercased()
+            var hit = false
+            if name.count >= 3 && lower.contains(name) { hit = true }
+            if !id.isEmpty && lower.contains(id) { hit = true }
+            // Launch items are named by bundle ID: com.example.app.plist / .agent.plist
+            if !hit, let bid = bundleID?.lowercased(), lower.contains(bid) { hit = true }
+            if hit {
+                items += exact(base.appendingPathComponent(child), kind: kind)
+            }
         }
         return items
     }
 
-    private func scanLaunchDaemons(appName: String, bundleID: String?) -> [LeftoverItem] {
-        var items: [LeftoverItem] = []
-        let matching = queryBundleID ?? appName
-        items.append(contentsOf: scanDirectory(URL(fileURLWithPath: "/Library/LaunchDaemons"), matching: matching, kind: .launchDaemon))
-        return items
-    }
-
-    private func scanDirectory(_ base: URL, matching name: String, kind: LeftoverItem.Kind) -> [LeftoverItem] {
-        var items: [LeftoverItem] = []
-        let target = base.appendingPathComponent(name)
-        if let item = makeItem(for: target, kind: kind) {
-            items.append(item)
-        }
-        return items
+    private func exact(_ url: URL, kind: LeftoverItem.Kind) -> [LeftoverItem] {
+        guard let item = makeItem(for: url, kind: kind) else { return [] }
+        return [item]
     }
 
     private func makeItem(for url: URL, kind: LeftoverItem.Kind) -> LeftoverItem? {
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            return nil
-        }
-        let size = directorySize(of: url)
-        let isContainer = isDirectory.boolValue
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return nil }
+        let path = url.path
+        // Keep the app's own folders out of the list.
+        if path.contains("/com.haspremakumara.") { return nil }
+        let system = path.hasPrefix("/System/") || path.hasPrefix("/Library/")
         return LeftoverItem(
             path: url,
             name: url.lastPathComponent,
             kind: kind,
-            size: size,
-            isContainer: isContainer
+            size: Self.size(of: url, isDirectory: isDirectory.boolValue),
+            isDirectory: isDirectory.boolValue,
+            needsAdmin: system
         )
     }
 
-    private func directorySize(of url: URL) -> Int64 {
-        var size: Int64 = 0
-        if let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) {
-            for case let fileURL as URL in enumerator {
-                if let fileSize = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                    size += Int64(fileSize)
-                }
-            }
+    /// Total size of a file or of a full directory tree.
+    static func size(of url: URL, isDirectory: Bool) -> Int64 {
+        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey, .isRegularFileKey]
+        guard isDirectory else {
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            return Int64(values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? values?.fileSize ?? 0)
         }
-        return size
+        var total: Int64 = 0
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return 0 }
+        for case let child as URL in enumerator {
+            let values = try? child.resourceValues(forKeys: Set(keys))
+            total += Int64(values?.totalFileAllocatedSize ?? values?.fileAllocatedSize ?? values?.fileSize ?? 0)
+        }
+        return total
     }
 
-    private func bundleIDForApp(named name: String) -> String? {
-        // Check if an app with this name exists in /Applications
-        let appsDir = URL(fileURLWithPath: "/Applications")
-        let matcher = name.lowercased()
-        if let enumerator = FileManager.default.enumerator(at: appsDir, includingPropertiesForKeys: [.isApplicationKey], options: [.skipsHiddenFiles]) {
-            for case let appURL as URL in enumerator {
-                let bundle = CFBundleCreate(nil, appURL as CFURL)
-                if let bundleID = CFBundleGetIdentifier(bundle) {
-                    let appName = appURL.deletingPathExtension().lastPathComponent
-                    if appName.lowercased() == matcher || appName.lowercased().contains(matcher) {
-                        return bundleID as String
-                    }
-                }
+    // MARK: - App lookup
+
+    /// Find the bundle ID of an installed app. Exact name first, then prefix, then contains.
+    static func bundleID(forAppNamed name: String) -> String? {
+        let target = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !target.isEmpty else { return nil }
+
+        var appURLs: [URL] = []
+        for dir in ["/Applications", "/Applications/Utilities", "/System/Applications"] {
+            let base = URL(fileURLWithPath: dir)
+            if let children = try? FileManager.default.contentsOfDirectory(
+                at: base, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            ) {
+                appURLs += children.filter { $0.pathExtension == "app" }
             }
         }
-        return nil
+
+        var best: (rank: Int, id: String)?
+        for url in appURLs {
+            let appName = url.deletingPathExtension().lastPathComponent.lowercased()
+            let rank: Int
+            if appName == target { rank = 0 }
+            else if appName.hasPrefix(target) { rank = 1 }
+            else if appName.contains(target) { rank = 2 }
+            else { continue }
+            guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { continue }
+            if best == nil || rank < best!.rank {
+                best = (rank, id)
+            }
+        }
+        return best?.id
     }
 }

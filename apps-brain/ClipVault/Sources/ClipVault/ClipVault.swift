@@ -8,49 +8,48 @@ final class ClipboardController: ObservableObject {
     @Published var recentItems: [ClipItem] = []
     @Published var lastItem: ClipItem?
     @Published var isSensitive: Bool = false
-    @Published var clearAfterSeconds: Int = 30
-    @Published var autoClearEnabled: Bool = true
-    @Published var clearedCount: Int = 0
+    @Published var autoClearEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(autoClearEnabled, forKey: "autoClearEnabled") }
+    }
+    @Published var clearAfterSeconds: Int = 30 {
+        didSet {
+            if clearAfterSeconds < 1 { clearAfterSeconds = 1 }
+            if clearAfterSeconds > 3600 { clearAfterSeconds = 3600 }
+            UserDefaults.standard.set(clearAfterSeconds, forKey: "clearAfterSeconds")
+        }
+    }
     @Published var clearedItems: [ClipItem] = []
 
     private var cancellables = Set<AnyCancellable>()
     private var clearTimer: Timer?
+    /// Text the user restored by hand. Do not clear it a second time.
+    private var restoredText: String?
 
-    private init() {}
+    private init() {
+        UserDefaults.standard.register(defaults: [
+            "autoClearEnabled": true,
+            "clearAfterSeconds": 30
+        ])
+    }
 
     func start() {
         applyPreferences()
-        launchPolling()
+        pollClipboard()
+        startPolling()
     }
 
-    func stop() { clearTimer?.invalidate() }
-
-    func restoreLastCleared() {
-        guard let item = clearedItems.first else { return }
-        NSPasteboard.general.clearContents()
-        if let text = item.text.data(using: .utf8) {
-            NSPasteboard.general.setData(text, forType: .string)
-        }
-        for url in item.fileURLs {
-            NSPasteboard.general.writeObjects([url as NSURL])
-        }
+    func stop() {
+        clearTimer?.invalidate()
+        cancellables.removeAll()
     }
 
     private func applyPreferences() {
         autoClearEnabled = UserDefaults.standard.bool(forKey: "autoClearEnabled")
-        if autoClearEnabled {
-            clearAfterSeconds = UserDefaults.standard.integer(forKey: "clearAfterSeconds")
-            if clearAfterSeconds == 0 { clearAfterSeconds = 30 }
-        }
+        let seconds = UserDefaults.standard.integer(forKey: "clearAfterSeconds")
+        clearAfterSeconds = seconds > 0 ? seconds : 30
     }
 
-    private func launchPolling() {
-        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self] _ in self?.pollClipboard() }
-            .store(in: &cancellables)
-        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .sink { [weak self] _ in self?.pollClipboard() }
-            .store(in: &cancellables)
+    private func startPolling() {
         Timer.publish(every: 1.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in self?.pollClipboard() }
@@ -58,36 +57,60 @@ final class ClipboardController: ObservableObject {
     }
 
     func pollClipboard() {
-        let newItem: ClipItem? = readClipboardContent()
-        guard let item = newItem else { return }
-        guard item != lastItem else { return }
+        guard let item = readClipboardContent() else { return }
+        // Compare by text, not by identity: a new read always has a new UUID.
+        guard item.text != lastItem?.text else { return }
+
+        let wasRestored = (item.text == restoredText)
+        if wasRestored { restoredText = nil }
 
         lastItem = item
         isSensitive = item.isSensitive
-        if autoClearEnabled && isSensitive {
-            scheduleClear(after: TimeInterval(clearAfterSeconds))
-        }
+
         recentItems.insert(item, at: 0)
         if recentItems.count > 100 { recentItems.removeLast() }
+
+        if autoClearEnabled && item.isSensitive && !wasRestored {
+            scheduleClear(after: TimeInterval(clearAfterSeconds))
+        }
     }
 
     func scheduleClear(after seconds: TimeInterval) {
         clearTimer?.invalidate()
-        clearTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
             self?.clearClipboard()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        clearTimer = timer
     }
 
     func clearClipboard() {
-        let pb = NSPasteboard.general
-        if let last = lastItem {
+        clearTimer?.invalidate()
+        clearTimer = nil
+
+        if let last = lastItem, !last.text.isEmpty {
             clearedItems.insert(last, at: 0)
             if clearedItems.count > 10 { clearedItems.removeLast() }
         }
-        pb.clearContents()
-        clearedCount += 1
+
+        NSPasteboard.general.clearContents()
         lastItem = nil
         isSensitive = false
+        restoredText = nil
+    }
+
+    /// Put the newest cleared item back on the clipboard.
+    func restoreLastCleared() {
+        guard let item = clearedItems.first else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(item.text, forType: .string)
+        if !item.fileURLs.isEmpty {
+            _ = pb.writeObjects(item.fileURLs.map { $0 as NSURL })
+        }
+        restoredText = item.text
+        lastItem = nil
+        isSensitive = item.isSensitive
         clearTimer?.invalidate()
         clearTimer = nil
     }
@@ -97,9 +120,18 @@ final class ClipboardController: ObservableObject {
         guard let raw = pb.string(forType: .string) else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        let isSensitive = SecretDetector.isSensitive(text)
-        let fileURLs: [URL] = (pb.propertyList(forType: .fileURL) as? [URL]) ?? []
-        return ClipItem(text: text, isSensitive: isSensitive, fileURLs: fileURLs, timestamp: Date())
+
+        var fileURLs: [URL] = []
+        if let objects = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
+            fileURLs = objects.compactMap { ($0 as? URL)?.standardizedFileURL }
+        }
+
+        return ClipItem(
+            text: text,
+            isSensitive: SecretDetector.isSensitive(text),
+            fileURLs: fileURLs,
+            timestamp: Date()
+        )
     }
 }
 
@@ -111,42 +143,45 @@ struct ClipItem: Identifiable, Equatable {
     let timestamp: Date
 
     var displayText: String {
-        if text.count > 90 { return String(text.prefix(90)) + "…" }
-        return text
-    }
-
-    static func == (lhs: ClipItem, rhs: ClipItem) -> Bool {
-        lhs.id == rhs.id && lhs.text == rhs.text && lhs.timestamp == rhs.timestamp
+        text.count > 90 ? String(text.prefix(90)) + "…" : text
     }
 }
 
 enum SecretDetector {
-    static func isSensitive(_ text: String) -> Bool {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return false }
-        let lower = t.lowercased()
-
+    private static let regexes: [NSRegularExpression] = {
         let patterns = [
-            #"[\\"'`]?\\s*(?:api[_\\-]?key|apikey|secret|token|bearer)\\s*[\\"'`]?\\s*[:=]\\s*[\\"'`]?\\s*[^\\s\\"'`]{8,}"#,
-            #"(eyJ[a-zA-Z0-9_\\-]*\\.eyJ[a-zA-Z0-9_\\-]*\\.[a-zA-Z0-9_\\-]+)"#,
-            #"(?:key|secret|token|api)\\s*[:=]\\s*[\\"'`]?\\s*[0-9a-fA-F]{16,64}"#,
-            #"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"#,
-            #"(?:password|passwd|pwd)\\s*[:=]\\s*[\\"'`]?\\s*\\S{4,}"#
+            // key = value / key: value
+            #"(?:api[_-]?key|apikey|secret|token|passw(?:or)?d|pwd|bearer)\s*["'`]?\s*[:=]\s*["'`]?\s*\S{6,}"#,
+            // provider tokens, anywhere in the text
+            #"\b(?:sk-[A-Za-z0-9_\-]{16,}|sk-ant-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,})\b"#,
+            // JWT
+            #"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b"#,
+            // private key blocks
+            #"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"#,
+            // 40+ char hex blobs
+            #"\b[0-9a-fA-F]{40,}\b"#
         ]
+        return patterns.compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+    }()
 
-        for pattern in patterns {
-            if let _ = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]).firstMatch(
-                in: lower, range: NSRange(lower.startIndex..., in: lower)
-            ) {
-                return true
-            }
-        }
-
-        if t.hasPrefix("sk-") || t.hasPrefix("ghp_") || t.hasPrefix("github_pat_") || t.hasPrefix("xoxp-") {
+    static func isSensitive(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 8 else { return false }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        for regex in regexes where regex.firstMatch(in: trimmed, options: [], range: range) != nil {
             return true
         }
-        if lower.contains("bearer ") || lower.contains("authorization:") { return true }
-
         return false
+    }
+
+    /// Names of the rules that matched. Used for the badge tooltip.
+    static func matches(_ text: String) -> [String] {
+        let labels = ["key/value secret", "provider token", "JWT", "private key", "hex secret"]
+        let range = NSRange(text.startIndex..., in: text)
+        var hits: [String] = []
+        for (index, regex) in regexes.enumerated() where regex.firstMatch(in: text, options: [], range: range) != nil {
+            hits.append(labels[index])
+        }
+        return hits
     }
 }

@@ -8,56 +8,59 @@ struct ContentView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            scanSection
+            mainSection
             Divider()
             footerBar
         }
-        .frame(minWidth: 580, minHeight: 460)
+        .frame(minWidth: 600, minHeight: 460)
         .background(.background)
     }
 
     private var headerBar: some View {
-        HStack {
-            Image(systemName: "trash.fill")
-                .font(.system(size: 20))
+        HStack(spacing: 8) {
+            Image(systemName: "trash")
+                .font(.system(size: 18))
                 .foregroundStyle(.orange)
             Text("Leftover Sweep")
                 .font(.system(.title2, design: .rounded))
                 .fontWeight(.semibold)
             Spacer()
+            if let bundleID = store.bundleID {
+                Text(bundleID)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
             Button("Scan…") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
                 .buttonStyle(.link)
+                .keyboardShortcut("s")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.quaternary)
     }
 
-    private var scanSection: some View {
-        VStack(spacing: 0) {
-            if store.isScanning {
-                scanningView
-            } else if store.error != nil && store.results.isEmpty {
-                emptyView
-            } else if store.results.isEmpty {
-                emptyView
-            } else {
-                resultsView
-            }
+    @ViewBuilder
+    private var mainSection: some View {
+        if store.isScanning {
+            scanningView
+        } else if store.results.isEmpty {
+            emptyView
+        } else {
+            resultsView
         }
-        .frame(maxHeight: .infinity)
     }
 
     private var scanningView: some View {
         VStack(spacing: 12) {
-            ProgressView()
-                .scaleEffect(1.2)
-            Text("Scanning for \"\(store.query)\"…")
+            ProgressView().scaleEffect(1.1)
+            Text(store.query.isEmpty ? "Scanning…" : "Scanning for “\(store.query)”…")
                 .foregroundStyle(.secondary)
-            Text("Checking Application Support, Caches, Preferences, Containers, and more.")
+            Text("Checking Application Support, Caches, Preferences, Containers, Saved State, Launch Agents and more.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -65,84 +68,99 @@ struct ContentView: View {
     private var emptyView: some View {
         VStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 40))
+                .font(.system(size: 38))
                 .foregroundStyle(.quaternary)
-            Text("No scan yet")
+            Text(store.message ?? "No scan yet")
                 .foregroundStyle(.secondary)
-            Text("Enter an app name above to scan for leftover files after uninstallation.")
+                .multilineTextAlignment(.center)
+            Text("Press ⌘S and type the name of an app you deleted.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
+            Button("Scan for an app…") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(20)
     }
 
     private var resultsView: some View {
         VStack(alignment: .leading, spacing: 0) {
             resultHeader
             Divider()
-            listView
+            List {
+                ForEach(store.results) { item in
+                    LeftoverRow(item: item, isSelected: store.selectedIDs.contains(item.id))
+                        .contentShape(Rectangle())
+                        .onTapGesture { toggle(item) }
+                        .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
+                        .listRowBackground(store.selectedIDs.contains(item.id) ? Color.orange.opacity(0.12) : Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .frame(maxHeight: .infinity)
         }
     }
 
     private var resultHeader: some View {
-        HStack {
-            Text("\(store.results.count) leftover\(store.results.count == 1 ? "" : "s") found")
+        HStack(spacing: 8) {
+            Text("\(store.results.count) leftover\(store.results.count == 1 ? "" : "s")")
                 .font(.headline)
-            Spacer()
-            Text(formatSize(store.totalSize))
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Text(ScanStore.format(store.totalSize))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            Spacer()
+            if !store.selectedIDs.isEmpty {
+                Text("\(store.selectedIDs.count) selected · \(ScanStore.format(store.selectedSize))")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.trailing, 4)
+            }
+            Button("Select all") { store.selectAll() }
+                .buttonStyle(.link)
+                .font(.caption)
+            Button("None") { store.deselectAll() }
+                .buttonStyle(.link)
+                .font(.caption)
+                .disabled(store.selectedIDs.isEmpty)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.quaternary)
-    }
-
-    private var listView: some View {
-        List {
-            ForEach(store.results) { item in
-                LeftoverRow(item: item, isSelected: store.selectedIDs.contains(item.id))
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if store.selectedIDs.contains(item.id) {
-                            store.selectedIDs.remove(item.id)
-                        } else {
-                            store.selectedIDs.insert(item.id)
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
-                    .listRowBackground(store.selectedIDs.contains(item.id) ? Color.orange.opacity(0.1) : .clear)
-            }
-        }
-        .listStyle(.plain)
-        .frame(maxHeight: .infinity)
-    }
-
-    private func formatSize(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.5))
     }
 
     private var footerBar: some View {
-        HStack {
-            Text("ready")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-            Spacer()
-            if !store.results.isEmpty {
-                Button("Delete Selected") { NSApp.sendAction(#selector(ScanStore.shared.deleteSelected), to: nil, from: nil) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(store.selectedIDs.isEmpty)
-                    .keyboardShortcut(.delete, modifiers: [])
+        HStack(spacing: 8) {
+            if let message = store.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                Text("Items go to the Trash, so you can undo.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
+            Spacer()
+            Button("Move to Trash") { store.deleteSelected() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(store.selectedIDs.isEmpty)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.quaternary)
+    }
+
+    private func toggle(_ item: LeftoverItem) {
+        if store.selectedIDs.contains(item.id) {
+            store.selectedIDs.remove(item.id)
+        } else {
+            store.selectedIDs.insert(item.id)
+        }
     }
 }
 
@@ -152,37 +170,33 @@ struct LeftoverRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: item.kind.iconName)
+            Image(systemName: isSelected ? "checkmark.circle.fill" : item.kind.iconName)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isSelected ? .orange : .secondary)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
                     .font(.system(.body, design: .monospaced))
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Text(item.shortPath)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            Spacer()
-            if item.isContainer {
-                Text("folder")
+            Spacer(minLength: 8)
+            if item.needsAdmin {
+                Text("needs sudo")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            } else {
-                Text(formatSize(item.size))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.orange)
             }
+            Text(ScanStore.format(item.size))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
         }
         .padding(.vertical, 4)
-    }
-
-    private func formatSize(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
+        .help(item.path.path)
     }
 }

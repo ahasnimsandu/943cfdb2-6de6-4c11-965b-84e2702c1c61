@@ -18,10 +18,6 @@ struct RecentFile: Identifiable, Equatable {
 
     var id: String { url.path }
 
-    var shortName: String {
-        name.count > 60 ? String(name.prefix(57)) + "…" : name
-    }
-
     static func == (lhs: RecentFile, rhs: RecentFile) -> Bool {
         lhs.id == rhs.id && lhs.date == rhs.date && lhs.source == rhs.source
     }
@@ -32,7 +28,7 @@ extension Notification.Name {
 }
 
 /// A durable log of file opens that Recent Hub itself sees: Finder "Open With",
-/// drag onto the Dock icon, the Open panel, drops on the popover, and clicks.
+/// a drop on the Dock icon, the Open panel, drops on the popover, and clicks.
 final class OpenLog {
     static let shared = OpenLog()
 
@@ -47,11 +43,14 @@ final class OpenLog {
         load()
     }
 
-    func load() {
+    private func load() {
         guard let data = try? Data(contentsOf: fileURL),
-              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-              let dict = plist as? [String: Date] else { return }
-        opens = dict
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) else { return }
+        if let dict = plist as? [String: Date] {
+            opens = dict
+        } else if let dict = plist as? [String: Any] {
+            opens = dict.compactMapValues { $0 as? Date }
+        }
     }
 
     func record(_ url: URL) {
@@ -92,6 +91,7 @@ final class RecentFileStore: ObservableObject {
     @Published var note: String = ""
 
     private var observer: NSObjectProtocol?
+    private var isLoadingList = false
 
     private init() {}
 
@@ -104,7 +104,6 @@ final class RecentFileStore: ObservableObject {
         refresh()
     }
 
-    /// Record a real open event, then rebuild the list.
     func noteOpened(_ url: URL) {
         OpenLog.shared.record(url)
         if observer == nil { refresh() }
@@ -115,15 +114,16 @@ final class RecentFileStore: ObservableObject {
     }
 
     func refresh() {
+        guard !isLoadingList else { return }
+        isLoadingList = true
         isLoading = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let opened = OpenLog.shared.opens
-            let used = Self.fetchLastUsed(limit: 60)
-            DispatchQueue.main.async {
-                self.files = Self.merge(opened: opened, lastUsed: used)
-                self.note = Self.summary(opened: opened.count, lastUsed: used.count)
-                self.isLoading = false
-            }
+
+        let opened = OpenLog.shared.opens
+        Self.fetchLastUsed { used in
+            self.files = Self.merge(opened: opened, lastUsed: used)
+            self.note = Self.summary(opened: opened.count, extra: used.count)
+            self.isLoading = false
+            self.isLoadingList = false
         }
     }
 
@@ -138,11 +138,11 @@ final class RecentFileStore: ObservableObject {
         }
 
         for entry in lastUsed {
+            guard result.count < 60 else { break }
             guard !seen.contains(entry.path) else { continue }
             guard FileManager.default.fileExists(atPath: entry.path) else { continue }
             seen.insert(entry.path)
             result.append(makeFile(path: entry.path, date: entry.date, source: .lastUsed))
-            if result.count >= 60 { break }
         }
 
         return result
@@ -159,38 +159,60 @@ final class RecentFileStore: ObservableObject {
         )
     }
 
-    private static func summary(opened: Int, lastUsed: Int) -> String {
-        if opened == 0 && lastUsed == 0 { return "" }
-        if opened == 0 { return "No opens logged yet" }
+    private static func summary(opened: Int, extra: Int) -> String {
+        if opened == 0 && extra == 0 { return "nothing yet" }
+        if opened == 0 { return "\(extra) last used" }
         return "\(opened) open\(opened == 1 ? "" : "s") logged"
     }
 
-    /// Spotlight's last-used date. This is the field the Finder's Recents view
-    /// reads, and it is set on open, not on save.
-    private static func fetchLastUsed(limit: Int) -> [(path: String, date: Date?)] {
-        let monthAgo = Date().addingTimeInterval(-86400 * 30)
-        let predicate = NSPredicate(format: "kMDItemLastUsedDate >= %@", monthAgo as NSDate)
+    /// Spotlight's last-used date. NSMetadataQuery needs a run loop, so this runs
+    /// on the main queue and reports back when gathering finishes (or after a timeout).
+    private static func fetchLastUsed(completion: @escaping ([(path: String, date: Date?)]) -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { fetchLastUsed(completion: completion) }
+            return
+        }
 
+        let monthAgo = Date().addingTimeInterval(-86400 * 30) as NSDate
         let query = NSMetadataQuery()
         query.searchScopes = [NSMetadataQueryUserHomeScope]
-        query.predicate = predicate
+        query.predicate = NSPredicate(format: "kMDItemLastUsedDate >= %@", monthAgo)
         query.sortDescriptors = [NSSortDescriptor(key: NSMetadataItemLastUsedDateKey, ascending: false)]
 
-        query.start()
-        Thread.sleep(forTimeInterval: 0.6)
+        var finished = false
+        var observer: NSObjectProtocol?
 
-        var results: [(String, Date?)] = []
-        if let items = query.results as? [NSMetadataItem] {
-            for item in items {
-                guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
-                guard url.isFileURL else { continue }
-                if url.path.contains("/Library/") { continue }
-                let date = item.value(forAttribute: NSMetadataItemLastUsedDateKey) as? Date
-                results.append((url.path, date))
-                if results.count >= limit { break }
+        func finish() {
+            guard !finished else { return }
+            finished = true
+            query.disableUpdates()
+            query.stop()
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
             }
+
+            var results: [(String, Date?)] = []
+            let items = (query.results as? [NSMetadataItem]) ?? []
+            for item in items {
+                guard results.count < 60 else { break }
+                // NSMetadataItemURLKey is empty on macOS 26+, so read the path.
+                var path = item.value(forAttribute: NSMetadataItemPathKey) as? String
+                if path == nil, let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL {
+                    path = url.path
+                }
+                guard let filePath = path, !filePath.isEmpty else { continue }
+                if filePath.contains("/Library/") || filePath.contains("/.Trash/") { continue }
+                let date = item.value(forAttribute: NSMetadataItemLastUsedDateKey) as? Date
+                results.append((filePath, date))
+            }
+            completion(results)
         }
-        query.stop()
-        return results
+
+        observer = NotificationCenter.default.addObserver(
+            forName: .NSMetadataQueryDidFinishGathering, object: query, queue: .main
+        ) { _ in finish() }
+
+        query.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { finish() }
     }
 }
