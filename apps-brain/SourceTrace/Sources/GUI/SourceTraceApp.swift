@@ -5,8 +5,33 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
         setupWindow()
         setupMenu()
+    }
+
+    /// Finder ▸ right click ▸ Services ▸ "Trace Origin with SourceTrace".
+    @objc func traceService(
+        _ pboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString>
+    ) {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        guard let objects = pboard.readObjects(forClasses: [NSURL.self], options: options),
+              !objects.isEmpty else {
+            error.pointee = "No files in the selection" as NSString
+            return
+        }
+        let urls = objects.compactMap { ($0 as? URL) }
+        guard !urls.isEmpty else {
+            error.pointee = "No files in the selection" as NSString
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        for url in urls {
+            OriginStore.shared.trace(url)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -97,6 +122,12 @@ final class SourceTraceApp: NSObject, NSApplicationDelegate {
         detailsItem.target = self
         editMenu.addItem(detailsItem)
 
+        let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        let servicesMenu = NSMenu()
+        servicesItem.submenu = servicesMenu
+        NSApp.servicesMenu = servicesMenu
+        mainMenu.addItem(servicesItem)
+
         editMenu.addItem(NSMenuItem.separator())
         editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
         editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
@@ -164,7 +195,7 @@ final class OriginStore: ObservableObject {
         }
     }
 
-    @objc func clear() {
+    func clear() {
         currentOrigin = nil
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import CoreFoundation
 import CryptoKit
+import Security
 
 /// Where a file came from.
 struct FileOrigin: Identifiable, Equatable {
@@ -35,6 +36,7 @@ struct FileOrigin: Identifiable, Equatable {
     let quarantinedWithoutURL: Bool
     let fileSize: Int64
     let sha256: String?
+    let trust: FileTrust
 
     var fileName: String { fileURL.lastPathComponent }
 
@@ -50,11 +52,106 @@ struct FileOrigin: Identifiable, Equatable {
         if let originDate { lines.append("Downloaded: \(originDate.formatted(date: .abbreviated, time: .shortened))") }
         lines.append("Size: \(sizeText)")
         if let sha256 { lines.append("SHA-256: \(sha256)") }
+        lines.append("Signature: \(trust.signatureText)")
+        lines.append("Gatekeeper: \(trust.verdictText)")
         return lines.joined(separator: "\n")
     }
 
     var sourceTitle: String {
         quarantinedWithoutURL ? "Quarantine (no URL)" : source.title
+    }
+}
+
+/// What macOS thinks of the file: who signed it, and whether Gatekeeper accepts it.
+struct FileTrust: Equatable {
+    enum Verdict: Equatable {
+        case accepted, rejected, unchecked, unknown
+    }
+
+    let signingID: String?
+    let teamID: String?
+    let isSigned: Bool
+    let verdict: Verdict
+    let detail: String?
+
+    var signatureText: String {
+        if !isSigned { return "not signed" }
+        var parts: [String] = []
+        if let signingID { parts.append(signingID) }
+        if let teamID { parts.append("team \(teamID)") }
+        return parts.isEmpty ? "signed" : parts.joined(separator: " · ")
+    }
+
+    var verdictText: String {
+        switch verdict {
+        case .accepted: return "accepted"
+        case .rejected: return "rejected" + (detail.map { " (\($0))" } ?? "")
+        case .unchecked: return "not checked (folder or system file)"
+        case .unknown: return "unknown"
+        }
+    }
+}
+
+enum TrustChecker {
+    static func check(_ url: URL) -> FileTrust {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return FileTrust(signingID: nil, teamID: nil, isSigned: false, verdict: .unknown, detail: nil)
+        }
+        if isDirectory.boolValue {
+            return FileTrust(signingID: nil, teamID: nil, isSigned: false, verdict: .unchecked, detail: nil)
+        }
+
+        let codesign = run("/usr/bin/codesign", ["-dv", "--verbose=2", url.path])
+        let signingID = firstMatch(codesign, prefix: "Identifier=")
+        let teamID = firstMatch(codesign, prefix: "TeamIdentifier=")
+        let signed = codesign.contains("Signature=") && !codesign.contains("code object is not signed")
+
+        let spctl = run("/usr/sbin/spctl", ["-a", "-vv", "-t", "open", "--", url.path])
+        let verdict: FileTrust.Verdict
+        let detail: String?
+        if spctl.contains("accepted") {
+            verdict = .accepted
+            detail = nil
+        } else if spctl.contains("rejected") {
+            verdict = .rejected
+            detail = firstMatch(spctl, prefix: "source=").map { "source: \($0)" } ?? "rejected"
+        } else {
+            verdict = .unknown
+            detail = nil
+        }
+
+        return FileTrust(
+            signingID: signingID.map { $0.isEmpty ? "ad-hoc" : $0 },
+            teamID: (teamID?.isEmpty ?? true) ? nil : teamID,
+            isSigned: signed || signingID != nil,
+            verdict: verdict,
+            detail: detail
+        )
+    }
+
+    private static func run(_ tool: String, _ arguments: [String]) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            return ""
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func firstMatch(_ text: String, prefix: String) -> String? {
+        for line in text.split(separator: "\n") where line.hasPrefix(prefix) {
+            return String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return nil
     }
 }
 
@@ -72,7 +169,8 @@ enum OriginFinder {
                 source: .quarantine,
                 quarantinedWithoutURL: url == nil,
                 fileSize: info.size,
-                sha256: info.hash
+                sha256: info.hash,
+                trust: TrustChecker.check(fileURL)
             )
         }
 
@@ -86,7 +184,8 @@ enum OriginFinder {
                 source: .downloadAttribute,
                 quarantinedWithoutURL: false,
                 fileSize: info.size,
-                sha256: info.hash
+                sha256: info.hash,
+                trust: TrustChecker.check(fileURL)
             )
         }
 
@@ -97,7 +196,8 @@ enum OriginFinder {
             source: .notFound,
             quarantinedWithoutURL: false,
             fileSize: info.size,
-            sha256: info.hash
+            sha256: info.hash,
+            trust: TrustChecker.check(fileURL)
         )
     }
 

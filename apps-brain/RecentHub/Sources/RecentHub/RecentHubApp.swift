@@ -1,6 +1,29 @@
 import AppKit
 import SwiftUI
 import CoreGraphics
+import Quartz
+
+/// Quick Look for one file at a time, used by the eye button on each row.
+final class QuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+    static let shared = QuickLook()
+    private var currentURL: URL?
+
+    func show(_ url: URL) {
+        currentURL = url
+        guard let panel = QLPreviewPanel.shared() else { return }
+        panel.dataSource = self
+        panel.delegate = self
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        currentURL == nil ? 0 : 1
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
+        currentURL as NSURL?
+    }
+}
 
 final class RecentHubApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!

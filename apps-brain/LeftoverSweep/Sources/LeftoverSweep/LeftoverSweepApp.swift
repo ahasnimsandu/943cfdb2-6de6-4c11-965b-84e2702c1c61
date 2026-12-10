@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
@@ -61,6 +62,10 @@ final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
         scanFor.target = self
         scanMenu.addItem(scanFor)
 
+        let uninstall = NSMenuItem(title: "Uninstall App…", action: #selector(LeftoverSweepApp.uninstallApp), keyEquivalent: "U")
+        uninstall.target = self
+        scanMenu.addItem(uninstall)
+
         let orphans = NSMenuItem(title: "Find Orphans…", action: #selector(LeftoverSweepApp.scanOrphans), keyEquivalent: "O")
         orphans.target = self
         scanMenu.addItem(orphans)
@@ -117,6 +122,19 @@ final class LeftoverSweepApp: NSObject, NSApplicationDelegate {
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         ScanStore.shared.scan(appName: text)
+    }
+
+    @objc func uninstallApp() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.message = "Pick an app. Leftover Sweep finds the app and its files, then moves them to the Trash."
+        panel.prompt = "Find Everything"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        ScanStore.shared.scanForUninstall(url)
     }
 
     @objc func scanOrphans() { ScanStore.shared.scanOrphans() }
@@ -215,6 +233,27 @@ final class ScanStore: ObservableObject {
         }
     }
 
+    /// Uninstall view: the app bundle plus every leftover it owns.
+    func scanForUninstall(_ appURL: URL) {
+        query = appURL.deletingPathExtension().lastPathComponent
+        isScanning = true
+        message = nil
+        selectedIDs.removeAll()
+        results = []
+        bundleID = Bundle(url: appURL)?.bundleIdentifier
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let items = LeftoverScan.scanApp(at: appURL)
+            let total = items.reduce(Int64(0)) { $0 + $1.size }
+            DispatchQueue.main.async {
+                self.results = items
+                self.totalSize = total
+                self.isScanning = false
+                self.message = "\(items.count) item\(items.count == 1 ? "" : "s") for \(self.query). Select what you want to remove."
+            }
+        }
+    }
+
     /// Write a CSV of the current list, or of the selected rows when some are selected.
     func exportReport() {
         let rows = selectedItems.isEmpty ? results : selectedItems
@@ -226,7 +265,7 @@ final class ScanStore: ObservableObject {
         panel.message = "Save the leftover report"
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        var csv = "path,kind,size_bytes,needs_sudo\n"
+        var csv = "path,kind,size_bytes,admin_only\n"
         for item in rows {
             let path = item.path.path.replacingOccurrences(of: "\"", with: "\"\"")
             csv += "\"\(path)\",\(item.kind.rawValue),\(item.size),\(item.needsAdmin)\n"
@@ -247,17 +286,31 @@ final class ScanStore: ObservableObject {
         selectedIDs.removeAll()
     }
 
+    /// True when this user can move the item to the Trash without an admin prompt:
+    /// the item is not a system path, and its folder is writable.
+    static func canTrash(_ item: LeftoverItem) -> Bool {
+        guard !item.needsAdmin else { return false }
+        return FileManager.default.isWritableFile(atPath: item.path.deletingLastPathComponent().path)
+    }
+
     func deleteSelected() {
         let targets = selectedItems
         guard !targets.isEmpty else { return }
-        let trashable = targets.filter { !$0.needsAdmin }
-        let blocked = targets.filter { $0.needsAdmin }
+
+        let trashable = targets.filter { Self.canTrash($0) }
+        let trashableIDs = Set(trashable.map { $0.id })
+        let blocked = targets.filter { !trashableIDs.contains($0.id) }
+
+        guard !trashable.isEmpty else {
+            message = "Nothing here can move to the Trash without admin rights. They are in /Library or /System."
+            return
+        }
 
         let alert = NSAlert()
         alert.messageText = "Move \(trashable.count) item\(trashable.count == 1 ? "" : "s") to the Trash?"
         alert.informativeText = "This frees \(Self.format(trashable.reduce(Int64(0)) { $0 + $1.size })). "
             + "You can put the items back from the Trash."
-            + (blocked.isEmpty ? "" : "\n\n\(blocked.count) system item\(blocked.count == 1 ? "" : "s") in /Library or /System will be skipped. Remove those with sudo.")
+            + (blocked.isEmpty ? "" : "\n\n\(blocked.count) item\(blocked.count == 1 ? "" : "s") need admin rights, so they will be skipped.")
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Cancel")

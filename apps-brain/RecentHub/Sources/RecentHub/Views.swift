@@ -129,10 +129,15 @@ struct ContentView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(visibleFiles) { file in
                         RecentFileRow(file: file)
-                        Divider()
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .top).combined(with: .opacity),
+                                removal: .opacity
+                            ))
+                        Divider().opacity(0.5)
                     }
                 }
                 .padding(8)
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: visibleFiles.map(\.id))
             }
         }
         .background(.background)
@@ -155,15 +160,15 @@ struct ContentView: View {
 
     private var footerBar: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(.blue)
-                .frame(width: 5, height: 5)
+            Circle().fill(.blue).frame(width: 5, height: 5)
             Text("opened")
                 .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
-            Circle()
-                .fill(.secondary)
-                .frame(width: 5, height: 5)
+            Circle().fill(.teal).frame(width: 5, height: 5)
+            Text("system")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+            Circle().fill(.secondary).frame(width: 5, height: 5)
             Text("last used")
                 .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
@@ -202,8 +207,22 @@ struct RecentFileRow: View {
     let file: RecentFile
     @EnvironmentObject var store: RecentFileStore
 
+    private var dotColor: Color {
+        switch file.source {
+        case .opened: return .blue
+        case .systemList: return .teal
+        case .lastUsed: return .secondary
+        }
+    }
+
     var body: some View {
         HStack(spacing: 7) {
+            if store.isPinned(file.url) {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 8))
+                    .foregroundStyle(.orange)
+                    .frame(width: 8)
+            }
             if let icon = file.icon {
                 Image(nsImage: icon)
                     .resizable()
@@ -222,20 +241,38 @@ struct RecentFileRow: View {
                     .truncationMode(.middle)
                 HStack(spacing: 3) {
                     Circle()
-                        .fill(file.source == .opened ? .blue : .secondary)
+                        .fill(dotColor)
                         .frame(width: 4, height: 4)
                     if let date = file.date {
                         Text(ShortDateFormatter.format(date))
                             .font(.system(size: 9))
                             .foregroundStyle(.tertiary)
                     }
-                    Text(file.url.deletingLastPathComponent().lastPathComponent)
+                    Text(file.source.shortLabel)
                         .font(.system(size: 9))
                         .foregroundStyle(.quaternary)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
+            Button {
+                store.togglePin(file.url)
+            } label: {
+                Image(systemName: store.isPinned(file.url) ? "pin.slash" : "pin")
+                    .font(.system(size: 9))
+                    .foregroundStyle(store.isPinned(file.url) ? Color.orange : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(store.isPinned(file.url) ? "Unpin" : "Pin to the top")
+            Button {
+                QuickLook.shared.show(file.url)
+            } label: {
+                Image(systemName: "eye")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Quick Look")
             Button {
                 store.reveal(file.url)
             } label: {

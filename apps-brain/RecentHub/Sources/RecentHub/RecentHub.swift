@@ -5,8 +5,93 @@ import Combine
 enum RecentSource {
     /// The user opened this file and Recent Hub saw the open event.
     case opened
-    /// System record: Spotlight's last-used date for apps Recent Hub cannot watch.
+    /// The macOS shared recent-document list, the same store the Finder uses.
+    case systemList
+    /// Spotlight's last-used date, for opens nothing else recorded.
     case lastUsed
+
+    var shortLabel: String {
+        switch self {
+        case .opened: return "opened"
+        case .systemList: return "system list"
+        case .lastUsed: return "last used"
+        }
+    }
+
+    var order: Int {
+        switch self {
+        case .opened: return 0
+        case .systemList: return 1
+        case .lastUsed: return 2
+        }
+    }
+}
+
+/// Reads the macOS recent-documents store: `com.apple.LSSharedFileList.*.sfl3/4`.
+/// The files keep bookmark blobs; each blob starts with "book" and a 32-bit
+/// little-endian length at offset 4.
+enum SharedFileListReader {
+    static func recentFiles(limit: Int = 80) -> [(path: String, date: Date?)] {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let base = appSupport.appendingPathComponent("com.apple.sharedfilelist", isDirectory: true)
+        let perApp = base.appendingPathComponent("com.apple.LSSharedFileList.ApplicationRecentDocuments", isDirectory: true)
+
+        var files: [URL] = []
+        for name in ["com.apple.LSSharedFileList.RecentDocuments.sfl4",
+                     "com.apple.LSSharedFileList.RecentDocuments.sfl3"] {
+            let url = base.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) { files.append(url) }
+        }
+        if let children = try? FileManager.default.contentsOfDirectory(
+            at: perApp, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+        ) {
+            files += children.filter { $0.lastPathComponent.hasSuffix(".sfl3") || $0.lastPathComponent.hasSuffix(".sfl4") }
+        }
+
+        var seen = Set<String>()
+        var out: [(String, Date?)] = []
+
+        for file in files {
+            guard let data = try? Data(contentsOf: file), !data.isEmpty else { continue }
+            let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            for url in bookmarks(in: data) {
+                guard out.count < limit else { break }
+                let path = url.path
+                guard !seen.contains(path) else { continue }
+                guard FileManager.default.fileExists(atPath: path) else { continue }
+                seen.insert(path)
+                out.append((path, modified ?? nil))
+            }
+        }
+        return out
+    }
+
+    /// Find and resolve every bookmark blob inside a shared file list.
+    static func bookmarks(in data: Data) -> [URL] {
+        var results: [URL] = []
+        let bytes = [UInt8](data)
+        guard bytes.count > 16 else { return results }
+
+        var index = 0
+        while index + 8 <= bytes.count {
+            if bytes[index] == 0x62, bytes[index + 1] == 0x6f, bytes[index + 2] == 0x6f, bytes[index + 3] == 0x6b {
+                let length = Int(bytes[index + 4])
+                    | (Int(bytes[index + 5]) << 8)
+                    | (Int(bytes[index + 6]) << 16)
+                    | (Int(bytes[index + 7]) << 24)
+                if length > 32, length <= 65536, index + length <= bytes.count {
+                    let slice = data.subdata(in: index..<(index + length))
+                    var stale = false
+                    if let url = try? URL(resolvingBookmarkData: slice, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
+                       url.isFileURL {
+                        results.append(url)
+                    }
+                }
+            }
+            index += 1
+        }
+        return results
+    }
 }
 
 struct RecentFile: Identifiable, Equatable {
@@ -95,6 +180,7 @@ final class RecentFileStore: ObservableObject {
     @Published var files: [RecentFile] = []
     @Published var isLoading: Bool = false
     @Published var note: String = ""
+    @Published var pinned: [String] = UserDefaults.standard.stringArray(forKey: "pinnedPaths") ?? []
 
     private var observer: NSObjectProtocol?
     private var isLoadingList = false
@@ -112,7 +198,6 @@ final class RecentFileStore: ObservableObject {
 
     func noteOpened(_ url: URL) {
         OpenLog.shared.record(url)
-        if observer == nil { refresh() }
     }
 
     func clearHistory() {
@@ -127,13 +212,25 @@ final class RecentFileStore: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    /// Files that match the search text. An empty search shows everything.
+    /// Files that match the search text, pinned items first. An empty search shows everything.
     func filtered(by query: String) -> [RecentFile] {
         let search = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !search.isEmpty else { return files }
-        return files.filter {
+        let matched = search.isEmpty ? files : files.filter {
             $0.name.lowercased().contains(search) || $0.url.path.lowercased().contains(search)
         }
+        let pinnedFiles = pinned.compactMap { path -> RecentFile? in
+            if let existing = matched.first(where: { $0.url.path == path }) { return existing }
+            guard FileManager.default.fileExists(atPath: path) else { return nil }
+            return RecentFile(
+                url: URL(fileURLWithPath: path),
+                name: URL(fileURLWithPath: path).lastPathComponent,
+                icon: NSWorkspace.shared.icon(forFile: path),
+                date: nil,
+                source: .opened
+            )
+        }
+        let pinnedPaths = Set(pinnedFiles.map { $0.url.path })
+        return pinnedFiles + matched.filter { !pinnedPaths.contains($0.url.path) }
     }
 
     func refresh() {
@@ -142,15 +239,35 @@ final class RecentFileStore: ObservableObject {
         isLoading = true
 
         let opened = OpenLog.shared.opens
+        let system = SharedFileListReader.recentFiles(limit: 80)
         Self.fetchLastUsed { used in
-            self.files = Self.merge(opened: opened, lastUsed: used)
-            self.note = Self.summary(opened: opened.count, extra: used.count)
+            self.files = Self.merge(opened: opened, system: system, lastUsed: used)
+            self.note = Self.summary(opened: opened.count, extra: system.count + used.count)
             self.isLoading = false
             self.isLoadingList = false
         }
     }
 
-    private static func merge(opened: [String: Date], lastUsed: [(path: String, date: Date?)]) -> [RecentFile] {
+    func isPinned(_ url: URL) -> Bool {
+        pinned.contains(url.path)
+    }
+
+    func togglePin(_ url: URL) {
+        let path = url.path
+        if let index = pinned.firstIndex(of: path) {
+            pinned.remove(at: index)
+        } else {
+            pinned.insert(path, at: 0)
+            if pinned.count > 20 { pinned.removeLast() }
+        }
+        UserDefaults.standard.set(pinned, forKey: "pinnedPaths")
+    }
+
+    private static func merge(
+        opened: [String: Date],
+        system: [(path: String, date: Date?)],
+        lastUsed: [(path: String, date: Date?)]
+    ) -> [RecentFile] {
         var seen = Set<String>()
         var result: [RecentFile] = []
 
@@ -160,8 +277,16 @@ final class RecentFileStore: ObservableObject {
             result.append(makeFile(path: path, date: date, source: .opened))
         }
 
+        for entry in system {
+            guard result.count < 70 else { break }
+            guard !seen.contains(entry.path) else { continue }
+            guard FileManager.default.fileExists(atPath: entry.path) else { continue }
+            seen.insert(entry.path)
+            result.append(makeFile(path: entry.path, date: entry.date, source: .systemList))
+        }
+
         for entry in lastUsed {
-            guard result.count < 60 else { break }
+            guard result.count < 90 else { break }
             guard !seen.contains(entry.path) else { continue }
             guard FileManager.default.fileExists(atPath: entry.path) else { continue }
             seen.insert(entry.path)
@@ -225,6 +350,10 @@ final class RecentFileStore: ObservableObject {
                 }
                 guard let filePath = path, !filePath.isEmpty else { continue }
                 if filePath.contains("/Library/") || filePath.contains("/.Trash/") { continue }
+                // Files only: Spotlight also returns folders and app bundles.
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: filePath, isDirectory: &isDirectory),
+                      !isDirectory.boolValue else { continue }
                 let date = item.value(forAttribute: NSMetadataItemLastUsedDateKey) as? Date
                 results.append((filePath, date))
             }

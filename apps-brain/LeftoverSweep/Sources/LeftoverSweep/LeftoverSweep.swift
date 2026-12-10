@@ -12,6 +12,7 @@ struct LeftoverItem: Identifiable, Equatable {
     let needsAdmin: Bool
 
     enum Kind: String, Equatable, CaseIterable {
+        case application = "Application"
         case applicationSupport = "Application Support"
         case cache = "Cache"
         case preference = "Preference"
@@ -25,6 +26,7 @@ struct LeftoverItem: Identifiable, Equatable {
 
         var iconName: String {
             switch self {
+            case .application: return "app.fill"
             case .applicationSupport: return "folder"
             case .cache: return "memorychip"
             case .preference: return "gearshape"
@@ -44,11 +46,6 @@ struct LeftoverItem: Identifiable, Equatable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let shown = path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
         return shown.count > 72 ? "…" + String(shown.suffix(70)) : String(shown)
-    }
-
-    var isSystemPath: Bool {
-        let path = self.path.path
-        return path.hasPrefix("/System/") || path.hasPrefix("/Library/")
     }
 }
 
@@ -71,7 +68,7 @@ struct LeftoverScan {
         results += scanGroupContainers(bundleID: id)
         results += scanSavedState(bundleID: id)
         results += scanReceipts()
-        results += scanLaunchItems(bundleID: id)
+        results += scanLaunchItems()
 
         // Remove duplicates (the same path can match by name and by bundle ID).
         var seen = Set<String>()
@@ -129,18 +126,8 @@ struct LeftoverScan {
         for dir in dirs {
             items += matchChildren(of: dir, kind: .preference)
             if let id = bundleID {
-                items += exact(dir.appendingPathComponent(id + ".plist"), kind: .preference)
                 for suffix in [".plist", ".plist.lockfile"] {
                     items += exact(dir.appendingPathComponent(id + suffix), kind: .preference)
-                }
-            }
-        }
-        // Group preferences live under the group prefix.
-        if let id = bundleID, !id.hasPrefix("group:") {
-            let groupDir = home.appendingPathComponent("Library/Preferences")
-            if let children = try? FileManager.default.contentsOfDirectory(atPath: groupDir.path) {
-                for child in children where child.contains(id) {
-                    items += exact(groupDir.appendingPathComponent(child), kind: .preference)
                 }
             }
         }
@@ -185,11 +172,11 @@ struct LeftoverScan {
     private func scanReceipts() -> [LeftoverItem] {
         var items: [LeftoverItem] = []
         items += matchChildren(of: URL(fileURLWithPath: "/Library/Receipts"), kind: .receipt)
-        items += matchChildren(of: URL(fileURLWithPath: "/private/var/db/receipts"), kind: .receipt, extensionFilter: nil)
+        items += matchChildren(of: URL(fileURLWithPath: "/private/var/db/receipts"), kind: .receipt)
         return items
     }
 
-    private func scanLaunchItems(bundleID: String?) -> [LeftoverItem] {
+    private func scanLaunchItems() -> [LeftoverItem] {
         var items: [LeftoverItem] = []
         let agents = [
             home.appendingPathComponent("Library/LaunchAgents"),
@@ -205,7 +192,7 @@ struct LeftoverScan {
     // MARK: - Matching
 
     /// Children of `base` whose name contains the app name or bundle ID.
-    private func matchChildren(of base: URL, kind: LeftoverItem.Kind, extensionFilter: String? = nil) -> [LeftoverItem] {
+    private func matchChildren(of base: URL, kind: LeftoverItem.Kind) -> [LeftoverItem] {
         guard let children = try? FileManager.default.contentsOfDirectory(atPath: base.path) else { return [] }
         let name = queryAppName.lowercased()
         let id = (queryBundleID ?? "").lowercased()
@@ -267,6 +254,29 @@ struct LeftoverScan {
         return total
     }
 
+    /// Everything for one installed app: the bundle plus its leftovers.
+    static func scanApp(at appURL: URL) -> [LeftoverItem] {
+        let bundle = Bundle(url: appURL)
+        let id = bundle?.bundleIdentifier
+        let name = appURL.deletingPathExtension().lastPathComponent
+        var items = LeftoverScan(queryAppName: name, queryBundleID: id).scan()
+
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: appURL.path, isDirectory: &isDirectory) {
+            let path = appURL.path
+            let needsAdmin = path.hasPrefix("/System/") || path.hasPrefix("/Library/")
+            items.insert(LeftoverItem(
+                path: appURL,
+                name: appURL.lastPathComponent,
+                kind: .application,
+                size: size(of: appURL, isDirectory: true),
+                isDirectory: true,
+                needsAdmin: needsAdmin
+            ), at: 0)
+        }
+        return items
+    }
+
     // MARK: - Orphans
 
     /// Leftover folders whose bundle ID belongs to no installed app.
@@ -296,10 +306,13 @@ struct LeftoverScan {
                         name = String(name.dropLast(suffix.count))
                     }
                     let id = normalizedID(name)
-                    guard isBundleID(id) else { continue }
-                    guard !id.hasPrefix("com.apple.") else { continue }
-                    guard !id.hasPrefix("com.haspremakumara.") else { continue }
-                    guard !isInstalled(id, family: kind == .groupContainer) else { continue }
+                    let looksLikeID = isBundleID(id)
+                    // A folder named after the app, like "Slack", is kept only when no
+                    // installed app shares that name.
+                    if !looksLikeID && !isNamedAfterMissingApp(name) { continue }
+                    guard !looksLikeID || !id.hasPrefix("com.apple.") else { continue }
+                    guard !looksLikeID || !id.hasPrefix("com.haspremakumara.") else { continue }
+                    guard looksLikeID ? !isInstalled(id, family: kind == .groupContainer) : true else { continue }
 
                     let url = dir.appendingPathComponent(child)
                     var isDirectory: ObjCBool = false
@@ -349,6 +362,49 @@ struct LeftoverScan {
             return parts.count >= 3 || topLevelLabels.contains(parts[0].lowercased())
         }
 
+        private static var cachedAppNames: [String]?
+
+        /// Names of installed apps, lowercased: display name, file name, no extension.
+        static func installedAppNames() -> [String] {
+            if let cached = cachedAppNames { return cached }
+            var names: [String] = []
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let roots = [
+                URL(fileURLWithPath: "/Applications"),
+                URL(fileURLWithPath: "/Applications/Utilities"),
+                URL(fileURLWithPath: "/System/Applications"),
+                home.appendingPathComponent("Applications")
+            ]
+            for root in roots {
+                guard let enumerator = FileManager.default.enumerator(
+                    at: root, includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                ) else { continue }
+                for case let child as URL in enumerator where child.pathExtension == "app" {
+                    names.append(child.deletingPathExtension().lastPathComponent.lowercased())
+                    if let bundle = Bundle(url: child), let display = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String {
+                        names.append(display.lowercased())
+                    }
+                }
+            }
+            cachedAppNames = names
+            return names
+        }
+
+        /// True when a plain folder name is not related to any installed app.
+        static func isNamedAfterMissingApp(_ folder: String) -> Bool {
+            let name = folder.lowercased().trimmingCharacters(in: .whitespaces)
+            guard name.count >= 3, !name.hasPrefix("."), !name.hasSuffix(".app") else { return false }
+            // Skip names that are clearly system or shared folders.
+            let ignored = ["apple", "adobe", "google", "steam", "mobilesync", "crashreporter", "cloudkit", "com.apple"]
+            if ignored.contains(where: { name.contains($0) }) { return false }
+            for app in installedAppNames() {
+                if app == name { return false }
+                if name.count >= 4 && (app.contains(name) || name.contains(app)) { return false }
+            }
+            return true
+        }
+
         private static var cachedInstalledIDs: Set<String>?
 
         /// Bundle IDs of every app in the usual folders, plus anything LaunchServices knows.
@@ -389,6 +445,14 @@ struct LeftoverScan {
             for candidate in installed {
                 if id.hasPrefix(candidate + ".") { return true }
                 if candidate.hasPrefix(id + ".") { return true }
+            }
+            // Some system apps live outside the usual folders (Safari is in a cryptex),
+            // so ask LaunchServices about the owner prefix too.
+            var parts = bundleID.split(separator: ".")
+            while parts.count > 2 {
+                parts.removeLast()
+                let owner = parts.joined(separator: ".")
+                if NSWorkspace.shared.urlForApplication(withBundleIdentifier: owner) != nil { return true }
             }
             // Group containers are named after a vendor, not an app: com.adobe.GrowthSDK.
             if family {

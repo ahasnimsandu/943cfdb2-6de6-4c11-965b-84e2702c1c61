@@ -34,6 +34,9 @@ struct ContentView: View {
             Button("Find orphans") { NSApp.sendAction(#selector(LeftoverSweepApp.scanOrphans), to: nil, from: nil) }
                 .buttonStyle(.link)
                 .help("Find leftover folders from apps that are no longer installed")
+            Button("Uninstall…") { NSApp.sendAction(#selector(LeftoverSweepApp.uninstallApp), to: nil, from: nil) }
+                .buttonStyle(.link)
+                .help("Pick an app and remove it with its files")
             Button("Scan…") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
                 .buttonStyle(.link)
                 .keyboardShortcut("s")
@@ -83,7 +86,10 @@ struct ContentView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
             HStack(spacing: 10) {
-                Button("Scan for an app…") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
+                Button("Uninstall an app…") { NSApp.sendAction(#selector(LeftoverSweepApp.uninstallApp), to: nil, from: nil) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                Button("Scan for leftovers") { NSApp.sendAction(#selector(LeftoverSweepApp.scanForApp), to: nil, from: nil) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 Button("Find orphans") { NSApp.sendAction(#selector(LeftoverSweepApp.scanOrphans), to: nil, from: nil) }
@@ -104,13 +110,15 @@ struct ContentView: View {
                 ForEach(store.results) { item in
                     LeftoverRow(item: item, isSelected: store.selectedIDs.contains(item.id))
                         .contentShape(Rectangle())
-                        .onTapGesture { toggle(item) }
+                        .onTapGesture { withAnimation(.easeOut(duration: 0.12)) { toggle(item) } }
                         .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
                         .listRowBackground(store.selectedIDs.contains(item.id) ? Color.orange.opacity(0.12) : Color.clear)
+                        .transition(.opacity)
                 }
             }
             .listStyle(.plain)
             .frame(maxHeight: .infinity)
+            .animation(.easeInOut(duration: 0.2), value: store.results.map(\.id))
         }
     }
 
@@ -154,6 +162,7 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .contentTransition(.opacity)
             } else {
                 Text("Items go to the Trash, so you can undo.")
                     .font(.caption)
@@ -202,9 +211,10 @@ struct LeftoverRow: View {
             }
             Spacer(minLength: 8)
             if item.needsAdmin {
-                Text("needs sudo")
+                Text("admin only")
                     .font(.caption2)
                     .foregroundStyle(.orange)
+                    .help("Lives in /Library or /System. Leftover Sweep cannot move it.")
             }
             Text(ScanStore.format(item.size))
                 .font(.caption)

@@ -205,6 +205,33 @@ struct ContentView: View {
                         .foregroundStyle(.tertiary)
                 }
             }
+
+            HStack(alignment: .top, spacing: 6) {
+                Text("Signature")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 64, alignment: .leading)
+                Text(origin.trust.signatureText)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(origin.trust.isSigned ? Color.secondary : Color.orange)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+            }
+
+            HStack(alignment: .top, spacing: 6) {
+                Text("Gatekeeper")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 64, alignment: .leading)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(verdictColor(origin.trust.verdict))
+                        .frame(width: 6, height: 6)
+                    Text(origin.trust.verdictText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -286,6 +313,15 @@ struct HistoryRow: View {
         .onTapGesture {
             store.trace(origin.fileURL)
         }
+    }
+}
+
+private func verdictColor(_ verdict: FileTrust.Verdict) -> Color {
+    switch verdict {
+    case .accepted: return .green
+    case .rejected: return .red
+    case .unchecked: return .secondary
+    case .unknown: return .orange
     }
 }
 
