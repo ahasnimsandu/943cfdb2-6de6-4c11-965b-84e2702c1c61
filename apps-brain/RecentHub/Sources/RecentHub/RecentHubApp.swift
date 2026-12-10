@@ -10,12 +10,20 @@ final class RecentHubApp: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupPopover()
         setupEventMonitor()
-        RecentFileStore.shared.refresh()
+        RecentFileStore.shared.start()
+        NSApp.activate(ignoringOtherApps: false)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    /// Finder "Open With", a drop on the Dock icon, or `open -a Recent Hub file`.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            RecentFileStore.shared.noteOpened(url)
         }
     }
 
@@ -37,7 +45,7 @@ final class RecentHubApp: NSObject, NSApplicationDelegate {
         let contentView = ContentView()
             .environmentObject(RecentFileStore.shared)
         let hosting = NSHostingView(rootView: contentView)
-        hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
+        hosting.frame = NSRect(x: 0, y: 0, width: 340, height: 440)
 
         popover = NSPopover()
         popover?.contentViewController = NSViewController()
@@ -52,7 +60,7 @@ final class RecentHubApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func togglePopover() {
+    @objc func togglePopover() {
         if let button = statusItem.button {
             if popover?.isShown == true {
                 closePopover()

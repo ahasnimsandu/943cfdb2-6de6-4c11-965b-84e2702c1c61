@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var store: RecentFileStore
@@ -8,24 +9,46 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             headerBar
             Divider()
-            if store.isLoading {
+            if store.isLoading && store.files.isEmpty {
                 loadingView
             } else if store.files.isEmpty {
                 emptyView
             } else {
                 listView
             }
+            Divider()
+            footerBar
         }
-        .frame(width: 330, height: 420)
+        .frame(width: 340, height: 440)
+        .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
+            for provider in providers {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    var url: URL?
+                    if let data = item as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let nsurl = item as? URL {
+                        url = nsurl
+                    } else if let string = item as? String {
+                        url = URL(string: string)
+                    }
+                    guard let dropped = url, dropped.isFileURL else { return }
+                    DispatchQueue.main.async { store.noteOpened(dropped) }
+                }
+            }
+            return true
+        }
     }
 
     private var headerBar: some View {
-        HStack {
+        HStack(spacing: 6) {
             Image(systemName: "clock.arrow.circlepath")
                 .foregroundStyle(.blue)
             Text("Recent Files")
                 .font(.headline)
             Spacer()
+            Button("Open…") { openPanel() }
+                .buttonStyle(.link)
+                .font(.caption)
             Button("Refresh") { store.refresh() }
                 .buttonStyle(.link)
                 .font(.caption)
@@ -37,8 +60,7 @@ struct ContentView: View {
 
     private var loadingView: some View {
         VStack(spacing: 8) {
-            ProgressView()
-                .scaleEffect(0.8)
+            ProgressView().scaleEffect(0.8)
             Text("Loading…")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -53,9 +75,14 @@ struct ContentView: View {
                 .foregroundStyle(.quaternary)
             Text("No recent files")
                 .foregroundStyle(.secondary)
-            Text("Open files to see them here.")
+            Text("Open a file with Recent Hub,\nor drop one here.")
                 .font(.caption)
+                .multilineTextAlignment(.center)
                 .foregroundStyle(.tertiary)
+            Button("Open a file…") { openPanel() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -72,13 +99,58 @@ struct ContentView: View {
         }
         .background(.background)
     }
+
+    private var footerBar: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(.blue)
+                .frame(width: 5, height: 5)
+            Text("opened")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+            Circle()
+                .fill(.secondary)
+                .frame(width: 5, height: 5)
+            Text("last used")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+            Spacer()
+            Text(store.note)
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+            if !store.files.isEmpty {
+                Button("Reset") { store.clearHistory() }
+                    .buttonStyle(.link)
+                    .font(.system(size: 9))
+                    .help("Forget logged opens")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.quaternary)
+    }
+
+    private func openPanel() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.message = "Files you open here are added to your recent list."
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            store.noteOpened(url)
+            NSWorkspace.shared.open(url)
+        }
+        NSApp.sendAction(#selector(RecentHubApp.closePopover), to: nil, from: nil)
+    }
 }
 
 struct RecentFileRow: View {
     let file: RecentFile
+    @EnvironmentObject var store: RecentFileStore
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             if let icon = file.icon {
                 Image(nsImage: icon)
                     .resizable()
@@ -94,20 +166,32 @@ struct RecentFileRow: View {
                 Text(file.name)
                     .font(.system(.caption, design: .rounded))
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                if let d = file.lastUsed {
-                    Text(ShortDateFormatter.format(d))
+                    .truncationMode(.middle)
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(file.source == .opened ? .blue : .secondary)
+                        .frame(width: 4, height: 4)
+                    if let date = file.date {
+                        Text(ShortDateFormatter.format(date))
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Text(file.url.deletingLastPathComponent().lastPathComponent)
                         .font(.system(size: 9))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.quaternary)
+                        .lineLimit(1)
                 }
             }
+            Spacer(minLength: 0)
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture {
+            store.noteOpened(file.url)
             NSWorkspace.shared.open(file.url)
             NSApp.sendAction(#selector(RecentHubApp.closePopover), to: nil, from: nil)
         }
+        .help(file.url.path)
     }
 }
 
